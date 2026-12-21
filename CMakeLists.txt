@@ -12,8 +12,16 @@ target_compile_features(mlp_bench PRIVATE cxx_std_20)
 set_target_properties(mlp_bench PROPERTIES CXX_EXTENSIONS OFF)
 
 if(MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # clang-cl on Windows needs /clang: to forward GNU-style flags
+        set(NO_VEC_FLAGS /clang:-fno-vectorize /clang:-fno-slp-vectorize)
+    else()
+        set(NO_VEC_FLAGS /Qvec-)
+    endif()
+
     target_compile_options(mlp_bench PRIVATE
             $<$<CONFIG:Release>:/O2>
+            $<$<CONFIG:Release>:${NO_VEC_FLAGS}>
             /W4
     )
 else()
@@ -24,8 +32,16 @@ else()
         set(NATIVE_ARCH_FLAG -march=native)
     endif()
 
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(NO_VEC_FLAGS -fno-vectorize -fno-slp-vectorize)
+    else()
+        set(NO_VEC_FLAGS -fno-tree-vectorize)
+    endif()
+
     target_compile_options(mlp_bench PRIVATE
-            $<$<CONFIG:Release>:-O3 ${NATIVE_ARCH_FLAG}>
+            $<$<CONFIG:Release>:-O3>
+            $<$<CONFIG:Release>:${NATIVE_ARCH_FLAG}>
+            $<$<CONFIG:Release>:${NO_VEC_FLAGS}>
             -Wall -Wextra
     )
 endif()
