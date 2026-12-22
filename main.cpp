@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -7,6 +8,10 @@
 #include <random>
 #include <utility>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
 #if defined(__linux__)
 #include <sys/mman.h>
 #elif defined(_WIN32)
@@ -15,6 +20,18 @@
 #include <windows.h>
 #pragma comment(lib, "advapi32.lib")
 #endif
+
+static inline void prefetch_line(const void* p) {
+#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(_M_X64) || defined(_M_IX86)
+    _mm_prefetch(static_cast<const char*>(p), _MM_HINT_T0);
+#else
+    __prefetch(p);
+#endif
+#else
+    __builtin_prefetch(p);
+#endif
+}
 
 struct HugeBuffer {
     uint64_t* data = nullptr;
@@ -94,12 +111,12 @@ HugeBuffer alloc_huge_array(size_t count, bool allow_large_pages) {
     if (posix_memalign(&ptr, align, alloc_bytes) != 0) return buf;
 
     if (allow_large_pages) {
-        madvise(ptr, alloc_bytes, MADV_HUGEPAGE);
+        if (madvise(ptr, alloc_bytes, MADV_HUGEPAGE) != 0) std::perror("madvise(MADV_HUGEPAGE)");
         buf.page_bytes = align;
         buf.large_pages = true;
         std::printf("Page size: 2048 KiB (Linux MADV_HUGEPAGE hint)\n");
     } else {
-        madvise(ptr, alloc_bytes, MADV_NOHUGEPAGE);
+        if (madvise(ptr, alloc_bytes, MADV_NOHUGEPAGE) != 0) std::perror("madvise(MADV_NOHUGEPAGE)");
         buf.page_bytes = 4096;
         buf.large_pages = false;
         std::printf("Page size: 4 KiB (Linux MADV_NOHUGEPAGE, forced via --4k)\n");
@@ -127,6 +144,22 @@ void free_huge_array(HugeBuffer& buf) {
     buf.data = nullptr;
 }
 
+// Report what the kernel actually backed the array with (MADV_HUGEPAGE is only a hint).
+void report_huge_backing() {
+#if defined(__linux__)
+    if (std::FILE* f = std::fopen("/proc/self/smaps_rollup", "r")) {
+        char line[256];
+        unsigned long kb = 0;
+        while (std::fgets(line, sizeof line, f)) {
+            if (std::sscanf(line, "AnonHugePages: %lu kB", &kb) == 1) {
+                std::printf("Huge-page backing in use: %lu MiB\n", kb / 1024);
+            }
+        }
+        std::fclose(f);
+    }
+#endif
+}
+
 // Sattolo's algorithm: single Hamiltonian cycle of length `count`.
 void init_sattolo_cycle(uint64_t* a, size_t count, uint64_t seed) {
     for (size_t i = 0; i < count; ++i) a[i] = i;
@@ -142,9 +175,10 @@ template <size_t Lanes>
 double measure_lemire(const uint64_t* __restrict a,
                       size_t count,
                       uint64_t total_loads,
+                      uint64_t seed,
                       uint64_t& sink) {
     std::array<uint64_t, Lanes> idx{};
-    std::mt19937_64 rng(12345 + Lanes);
+    std::mt19937_64 rng(12345 + Lanes + seed * 1000003);
     for (size_t c = 0; c < Lanes; ++c) idx[c] = rng() % count;
 
     uint64_t steps = total_loads / Lanes;
@@ -167,16 +201,20 @@ double measure_lemire(const uint64_t* __restrict a,
 }
 
 // 2. Block fan-out: `Chains` live pointers, each fanning out `Width` random misses per cache line.
-template <size_t Chains, size_t Width>
+// PrefetchPair (Width 16 only) fetches the other 64B half of the next 128B block early, so its
+// back-half loads are not stuck waiting a full extra miss latency.
+template <size_t Chains, size_t Width, bool PrefetchPair = false>
 double measure_fanout(const uint64_t* __restrict a,
                       size_t count,
                       uint64_t total_loads,
+                      uint64_t seed,
                       uint64_t& sink) {
     static_assert(Width >= 1 && (Width & (Width - 1)) == 0, "Width must be a power of 2");
+    static_assert(!PrefetchPair || Width == 16, "PrefetchPair is for Width == 16");
     constexpr uint64_t mask = ~(uint64_t{Width} - 1ULL);
 
     std::array<uint64_t, Chains> idx{};
-    std::mt19937_64 rng(67890 + Chains * 100 + Width);
+    std::mt19937_64 rng(67890 + Chains * 100 + Width + seed * 1000003);
     for (size_t c = 0; c < Chains; ++c) idx[c] = rng() % count;
 
     uint64_t acc = 0;
@@ -191,6 +229,7 @@ double measure_fanout(const uint64_t* __restrict a,
                 uint64_t target = a[base + i];  // L1 hit inside current block
                 acc ^= a[target];               // random DRAM miss
             }
+            if constexpr (PrefetchPair) prefetch_line(&a[next ^ 8]);
             idx[c] = next;
         }
     }
@@ -204,17 +243,38 @@ double measure_fanout(const uint64_t* __restrict a,
     return ns / static_cast<double>(steps * Chains * Width);
 }
 
-template <size_t Lanes>
-void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t& sink) {
-    double ns = measure_lemire<Lanes>(a, count, total_loads, sink);
-    std::printf("Lemire  lanes=%3zu                  -> %6.2f ns/load\n", Lanes, ns);
+// Each repeat uses fresh starting points so no run replays lines a previous one left in L3.
+constexpr int kReps = 11;
+
+struct Stats {
+    double median;
+    double min;
+};
+
+template <typename F>
+Stats repeat(F&& f) {
+    std::array<double, kReps> t{};
+    for (int r = 0; r < kReps; ++r) t[r] = f(static_cast<uint64_t>(r));
+    std::sort(t.begin(), t.end());
+    return {t[kReps / 2], t[0]};
 }
 
-template <size_t Chains, size_t Width>
+template <size_t Lanes>
+void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t& sink) {
+    Stats s = repeat([&](uint64_t seed) {
+        return measure_lemire<Lanes>(a, count, total_loads, seed, sink);
+    });
+    std::printf("Lemire  lanes=%3zu                     -> %6.2f ns/load  (min %6.2f)\n",
+                Lanes, s.median, s.min);
+}
+
+template <size_t Chains, size_t Width, bool PrefetchPair = false>
 void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t& sink) {
-    double ns = measure_fanout<Chains, Width>(a, count, total_loads, sink);
-    std::printf("Fanout  chains=%2zu  width=%2zu (%3zu)  -> %6.2f ns/load\n",
-                Chains, Width, Chains * Width, ns);
+    Stats s = repeat([&](uint64_t seed) {
+        return measure_fanout<Chains, Width, PrefetchPair>(a, count, total_loads, seed, sink);
+    });
+    std::printf("Fanout  chains=%2zu  width=%2zu (%3zu) %s  -> %6.2f ns/load  (min %6.2f)\n",
+                Chains, Width, Chains * Width, PrefetchPair ? "pf" : "  ", s.median, s.min);
 }
 
 int main(int argc, char** argv) {
@@ -237,10 +297,11 @@ int main(int argc, char** argv) {
 
     uint64_t* a = buf.data;
     std::printf("Initializing 1 GiB Sattolo cycle...\n");
-    init_sattolo_cycle(a, count, 42);
+    init_sattolo_cycle(a, count, 42);  // also serves as warmup
+    report_huge_backing();
+    std::printf("Median of %d runs per config\n", kReps);
 
     uint64_t sink = 0;
-    measure_lemire<1>(a, count, 200'000, sink);  // Warmup
 
     std::printf("\n--- Lemire Baseline (1D lane sweep) ---\n");
     run_lemire<1>(a, count, total_loads, sink);
@@ -275,6 +336,13 @@ int main(int argc, char** argv) {
     run_fanout<4, 16>(a, count, total_loads, sink);  //  64 in flight
     run_fanout<6, 16>(a, count, total_loads, sink);  //  96 in flight
     run_fanout<8, 16>(a, count, total_loads, sink);  // 128 in flight
+
+    std::printf("\n--- Same, prefetching the second 64B line ---\n");
+    run_fanout<1, 16, true>(a, count, total_loads, sink);
+    run_fanout<2, 16, true>(a, count, total_loads, sink);
+    run_fanout<4, 16, true>(a, count, total_loads, sink);
+    run_fanout<6, 16, true>(a, count, total_loads, sink);
+    run_fanout<8, 16, true>(a, count, total_loads, sink);
 
     std::printf("\n(sink=%llu)\n", static_cast<unsigned long long>(sink));
     free_huge_array(buf);
