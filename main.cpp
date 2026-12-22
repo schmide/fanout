@@ -185,6 +185,14 @@ double measure_lemire(const uint64_t* __restrict a,
     uint64_t steps = total_loads / Lanes;
     auto t0 = std::chrono::steady_clock::now();
 
+#if defined(_MSC_VER) && !defined(__clang__)
+    // MSVC measured slower with the volatile version below, so it keeps the original loop.
+    [&]<size_t... Is>(std::index_sequence<Is...>) {
+        for (uint64_t s = 0; s < steps; ++s) {
+            ((idx[Is] = a[idx[Is]]), ...);
+        }
+    }(std::make_index_sequence<Lanes>{});
+#else
     // Past ~12 lanes the pointers cannot all stay in registers. GCC then stores many of them twice
     // (array slot plus its own spill slot), which costs throughput. volatile forces exactly one
     // load and one store per lane, so every compiler runs the same loop.
@@ -196,6 +204,7 @@ double measure_lemire(const uint64_t* __restrict a,
             (step(p[Is]), ...);
         }
     }(std::make_index_sequence<Lanes>{});
+#endif
 
     auto t1 = std::chrono::steady_clock::now();
 
@@ -283,7 +292,33 @@ void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t&
                 Chains, Width, Chains * Width, PrefetchPair ? "pf" : "  ", s.median, s.min);
 }
 
+// Print what this binary really is, so results cannot be attributed to the wrong profile.
+void print_build_info() {
+#if defined(__clang__)
+    std::printf("Compiler: Clang %d.%d", __clang_major__, __clang_minor__);
+#elif defined(_MSC_VER)
+    std::printf("Compiler: MSVC %d", _MSC_VER);
+#elif defined(__GNUC__)
+    std::printf("Compiler: GCC %d.%d", __GNUC__, __GNUC_MINOR__);
+#else
+    std::printf("Compiler: unknown");
+#endif
+#if defined(__AVX512F__)
+    std::printf(" | AVX-512");
+#elif defined(__AVX2__)
+    std::printf(" | AVX2");
+#else
+    std::printf(" | baseline SIMD");
+#endif
+#if defined(NDEBUG)
+    std::printf(" | Release\n");
+#else
+    std::printf(" | NOT A RELEASE BUILD, ignore these timings\n");
+#endif
+}
+
 int main(int argc, char** argv) {
+    print_build_info();
     bool allow_large_pages = true;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--4k") == 0) {
@@ -324,6 +359,7 @@ int main(int argc, char** argv) {
     run_fanout<1, 8>(a, count, total_loads, sink);   //   8 in flight
     run_fanout<2, 8>(a, count, total_loads, sink);   //  16 in flight
     run_fanout<4, 8>(a, count, total_loads, sink);   //  32 in flight
+    run_fanout<6, 8>(a, count, total_loads, sink);   //  48 in flight
     run_fanout<8, 8>(a, count, total_loads, sink);   //  64 in flight
     run_fanout<12, 8>(a, count, total_loads, sink);  //  96 in flight
     run_fanout<16, 8>(a, count, total_loads, sink);  // 128 in flight
@@ -332,6 +368,7 @@ int main(int argc, char** argv) {
     run_fanout<2, 4>(a, count, total_loads, sink);   //   8 in flight
     run_fanout<4, 4>(a, count, total_loads, sink);   //  16 in flight
     run_fanout<8, 4>(a, count, total_loads, sink);   //  32 in flight
+    run_fanout<12, 4>(a, count, total_loads, sink);  //  48 in flight (width=4)
     run_fanout<16, 4>(a, count, total_loads, sink);  //  64 in flight
     run_fanout<24, 4>(a, count, total_loads, sink);  //  96 in flight
     run_fanout<32, 4>(a, count, total_loads, sink);  // 128 in flight
@@ -339,6 +376,7 @@ int main(int argc, char** argv) {
     std::printf("\n--- Block Fan-Out: width=16 (128B / 2x 64B lines or 1x 128B line) ---\n");
     run_fanout<1, 16>(a, count, total_loads, sink);  //  16 in flight
     run_fanout<2, 16>(a, count, total_loads, sink);  //  32 in flight
+    run_fanout<3, 16>(a, count, total_loads, sink);  //  48 in flight (width=16)
     run_fanout<4, 16>(a, count, total_loads, sink);  //  64 in flight
     run_fanout<6, 16>(a, count, total_loads, sink);  //  96 in flight
     run_fanout<8, 16>(a, count, total_loads, sink);  // 128 in flight
@@ -346,6 +384,7 @@ int main(int argc, char** argv) {
     std::printf("\n--- Same, prefetching the second 64B line ---\n");
     run_fanout<1, 16, true>(a, count, total_loads, sink);
     run_fanout<2, 16, true>(a, count, total_loads, sink);
+    run_fanout<3, 16, true>(a, count, total_loads, sink);   // 48 in flight (width=16 pf)
     run_fanout<4, 16, true>(a, count, total_loads, sink);
     run_fanout<6, 16, true>(a, count, total_loads, sink);
     run_fanout<8, 16, true>(a, count, total_loads, sink);
