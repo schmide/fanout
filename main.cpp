@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <type_traits>
 #include <utility>
 
 #if defined(_MSC_VER)
@@ -184,9 +185,15 @@ double measure_lemire(const uint64_t* __restrict a,
     uint64_t steps = total_loads / Lanes;
     auto t0 = std::chrono::steady_clock::now();
 
+    // Past ~12 lanes the pointers cannot all stay in registers. GCC then stores many of them twice
+    // (array slot plus its own spill slot), which costs throughput. volatile forces exactly one
+    // load and one store per lane, so every compiler runs the same loop.
+    using Slot = std::conditional_t<(Lanes > 12), volatile uint64_t, uint64_t>;
+    Slot* p = idx.data();
+    auto step = [a](Slot& x) { x = a[x]; };
     [&]<size_t... Is>(std::index_sequence<Is...>) {
         for (uint64_t s = 0; s < steps; ++s) {
-            ((idx[Is] = a[idx[Is]]), ...);
+            (step(p[Is]), ...);
         }
     }(std::make_index_sequence<Lanes>{});
 
