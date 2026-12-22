@@ -231,13 +231,12 @@ double measure_fanout(const uint64_t* __restrict a,
     for (uint64_t s = 0; s < steps; ++s) {
         for (size_t c = 0; c < Chains; ++c) {
             uint64_t base = idx[c] & mask;
-            uint64_t next = a[idx[c]];
-            for (size_t i = 0; i < Width; ++i) {
-                uint64_t target = a[base + i];  // L1 hit inside current block
-                acc ^= a[target];               // random DRAM miss
-            }
+            uint64_t next = idx[c] = a[idx[c]];
             if constexpr (PrefetchPair) prefetch_line(&a[next ^ 8]);
-            idx[c] = next;
+            for (size_t i = 0; i < Width; ++i) {
+                uint64_t target = a[base + i];
+                acc ^= a[target];
+            }
         }
     }
 
