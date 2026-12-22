@@ -61,6 +61,14 @@
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "cl"
       }
+    },
+    {
+      "name": "windows-clang-release",
+      "displayName": "Windows clang-cl (Release)",
+      "inherits": "windows-msvc-release",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang-cl"
+      }
     }
   ],
   "buildPresets": [
@@ -75,6 +83,10 @@
     {
       "name": "windows-msvc-release",
       "configurePreset": "windows-msvc-release"
+    },
+    {
+      "name": "windows-clang-release",
+      "configurePreset": "windows-clang-release"
     }
   ]
 }
