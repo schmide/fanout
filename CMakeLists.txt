@@ -24,7 +24,6 @@ else()
     set(WARN_FLAGS -Wall -Wextra)
     set(RELEASE_FLAGS -O3)
 
-    # -mcpu=native is safer across ARM64 Clang/GCC; -march=native for x86-64
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         list(APPEND RELEASE_FLAGS -mcpu=native)
     else()
@@ -32,9 +31,8 @@ else()
     endif()
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # Clang emits microcoded vpgatherqq on Zen 5 unless both vectorizers are disabled
         list(APPEND RELEASE_FLAGS -fno-vectorize -fno-slp-vectorize)
-    else()
-        list(APPEND RELEASE_FLAGS -fno-tree-vectorize)
     endif()
 endif()
 
