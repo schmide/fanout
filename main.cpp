@@ -194,10 +194,13 @@ double measure_lemire(const uint64_t* __restrict a,
     // volatile: exactly one load and one store of the pointer per lane.
     volatile uint64_t* p = idx.data();
     for (uint64_t s = 0; s < steps; ++s) {
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 8
+#endif
         for (size_t c = 0; c < Lanes; ++c)
             p[c] = a[p[c]];
-        // Finish this step before the next. Emits no instruction, only stops reordering.
-        //std::atomic_signal_fence(std::memory_order_seq_cst);
+        // Compiler only: stops GCC from running a lane two steps in a row.
+        std::atomic_signal_fence(std::memory_order_seq_cst);
     }
 #else
     // MSVC measured slower with the volatile version below, so it keeps the original loop.
