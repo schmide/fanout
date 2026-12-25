@@ -8,6 +8,7 @@
 #include <random>
 #include <type_traits>
 #include <utility>
+#include <atomic>
 
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -185,13 +186,28 @@ double measure_lemire(const uint64_t* __restrict a,
     uint64_t steps = total_loads / Lanes;
     auto t0 = std::chrono::steady_clock::now();
 
-#if defined(_MSC_VER) && !defined(__clang__)
+
+#if 1
+    //defined(_MSC_VER) && !defined(__clang__)
+
+#if 1
+    // volatile: exactly one load and one store of the pointer per lane.
+    volatile uint64_t* p = idx.data();
+    for (uint64_t s = 0; s < steps; ++s) {
+        for (size_t c = 0; c < Lanes; ++c)
+            p[c] = a[p[c]];
+        // Finish this step before the next. Emits no instruction, only stops reordering.
+        //std::atomic_signal_fence(std::memory_order_seq_cst);
+    }
+#else
     // MSVC measured slower with the volatile version below, so it keeps the original loop.
     [&]<size_t... Is>(std::index_sequence<Is...>) {
         for (uint64_t s = 0; s < steps; ++s) {
             ((idx[Is] = a[idx[Is]]), ...);
         }
     }(std::make_index_sequence<Lanes>{});
+#endif
+
 #else
     // Past ~12 lanes the pointers cannot all stay in registers. GCC then stores many of them twice
     // (array slot plus its own spill slot), which costs throughput. volatile forces exactly one
