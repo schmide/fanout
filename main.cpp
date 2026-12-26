@@ -9,6 +9,7 @@
 #include <random>
 #include <utility>
 #include <vector>
+#include "mlp_report.h"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define MLP_SSE2 1
@@ -66,7 +67,7 @@ static bool enable_lock_memory_privilege(DWORD& out_err) {
 }
 #endif
 
-static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages) {
+static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages, std::string& page_info) {
     size_t raw_bytes = count * sizeof(uint64_t);
 
 #if defined(_WIN32)
@@ -80,8 +81,9 @@ static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages) {
                                      MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES,
                                      PAGE_READWRITE);
             if (ptr) {
-                std::printf("Page size: %zu KiB (Windows MEM_LARGE_PAGES)\n",
-                            static_cast<size_t>(large_min) / 1024);
+                page_info = std::to_string(static_cast<size_t>(large_min) / 1024) +
+                            " KiB (Windows MEM_LARGE_PAGES)";
+                std::printf("Page size: %s\n", page_info.c_str());
                 return static_cast<uint64_t*>(ptr);
             }
             std::printf("Large-page VirtualAlloc failed (Win32 error %lu); falling back to 4 KiB.\n",
@@ -93,8 +95,10 @@ static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages) {
     }
 
     void* ptr = VirtualAlloc(nullptr, raw_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    std::printf("Page size: 4 KiB (Windows standard VirtualAlloc%s)\n",
-                allow_large_pages ? " fallback" : ", forced via --4k");
+    page_info = allow_large_pages
+        ? "4 KiB (Windows standard VirtualAlloc fallback)"
+        : "4 KiB (Windows standard VirtualAlloc, forced via --4k)";
+    std::printf("Page size: %s\n", page_info.c_str());
     return static_cast<uint64_t*>(ptr);
 
 #elif defined(__linux__)
@@ -105,17 +109,19 @@ static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages) {
 
     if (allow_large_pages) {
         if (madvise(ptr, alloc_bytes, MADV_HUGEPAGE) != 0) std::perror("madvise(MADV_HUGEPAGE)");
-        std::printf("Page size: 2048 KiB (Linux MADV_HUGEPAGE hint)\n");
+        page_info = "2048 KiB (Linux MADV_HUGEPAGE hint)";
     } else {
         if (madvise(ptr, alloc_bytes, MADV_NOHUGEPAGE) != 0) std::perror("madvise(MADV_NOHUGEPAGE)");
-        std::printf("Page size: 4 KiB (Linux MADV_NOHUGEPAGE, forced via --4k)\n");
+        page_info = "4 KiB (Linux MADV_NOHUGEPAGE, forced via --4k)";
     }
+    std::printf("Page size: %s\n", page_info.c_str());
     return static_cast<uint64_t*>(ptr);
 
 #else
     constexpr size_t align = 2ULL * 1024 * 1024;
     size_t alloc_bytes = ((raw_bytes + align - 1) / align) * align;
-    std::printf("Page size: OS default\n");
+    page_info = "OS default";
+    std::printf("Page size: %s\n", page_info.c_str());
     return static_cast<uint64_t*>(std::aligned_alloc(align, alloc_bytes));
 #endif
 }
@@ -266,11 +272,6 @@ static Stats repeat(F&& f) {
     return {t[0], t[kReps / 2]};
 }
 
-struct MlpSample {
-    size_t lanes;
-    double min_ns;
-};
-
 // One odd sample out of three neighbors is ignored.
 static double middle_of_3(double a, double b, double c) {
     return std::max(std::min(a, b), std::min(std::max(a, b), c));
@@ -301,10 +302,10 @@ static double fit_hinge_sparse(const std::vector<MlpSample>& s, double t1_ns) {
     return best_k;
 }
 
-static void print_mlp_summary(const char* name,
-                              const std::vector<MlpSample>& s,
-                              double t1_ns) {
-    if (s.size() < 3 || t1_ns <= 0.0) return;
+static MlpSummary print_mlp_summary(const char* name,
+                                    const std::vector<MlpSample>& s,
+                                    double t1_ns) {
+    if (s.size() < 3 || t1_ns <= 0.0) return {name, 0.0, false, 0.0, false, 0.0};
 
     double floor_ns = middle_of_3(s[0].min_ns, s[1].min_ns, s[2].min_ns);
     for (size_t i = 3; i < s.size(); ++i) {
@@ -315,12 +316,15 @@ static void print_mlp_summary(const char* name,
     double max_x     = static_cast<double>(s.back().lanes);
     double floor_est = t1_ns / floor_ns;
     double hinge_est = fit_hinge_sparse(s, t1_ns);
+    bool hinge_about = (max_x >= 1.5 * hinge_est);
+    bool floor_about = (max_x >= 1.5 * floor_est);
 
     std::printf("%-24s | Hinge: %s%5.1f | 3-pt floor: %s%5.1f (%.2f ns/load)\n",
                 name,
-                (max_x >= 1.5 * hinge_est ? "About " : "At least "), hinge_est,
-                (max_x >= 1.5 * floor_est ? "About " : "At least "), floor_est,
+                hinge_about ? "About " : "At least ", hinge_est,
+                floor_about ? "About " : "At least ", floor_est,
                 floor_ns);
+    return {name, hinge_est, hinge_about, floor_est, floor_about, floor_ns};
 }
 
 template <size_t Lanes>
@@ -329,7 +333,7 @@ static void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads,
     Stats s = repeat([&](uint64_t seed) {
         return measure_lemire<Lanes>(a, count, total_loads, seed, sink);
     });
-    samples.push_back({Lanes, s.min});
+    samples.push_back({Lanes, s.min, s.median});
     std::printf("Lemire  lanes=%3zu                     -> %6.2f ns/load  (median %6.2f)\n",
                 Lanes, s.min, s.median);
 }
@@ -340,35 +344,41 @@ static void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads,
     Stats s = repeat([&](uint64_t seed) {
         return measure_fanout<Chains, Width, PrefetchPair>(a, count, total_loads, seed, sink);
     });
-    samples.push_back({Chains * Width, s.min});
+    samples.push_back({Chains * Width, s.min, s.median});
     std::printf("Fanout  chains=%2zu  width=%2zu (%3zu) %s  -> %6.2f ns/load  (median %6.2f)\n",
                 Chains, Width, Chains * Width, PrefetchPair ? "pf" : "  ", s.min, s.median);
 }
 
-// Print what this binary really is, so results cannot be attributed to the wrong profile.
-static void print_build_info() {
+static void print_build_info(MlpRunMeta& meta) {
+    char comp[64];
 #if defined(__clang__)
-    std::printf("Compiler: Clang %d.%d", __clang_major__, __clang_minor__);
+    std::snprintf(comp, sizeof(comp), "Clang %d.%d", __clang_major__, __clang_minor__);
 #elif defined(_MSC_VER)
-    std::printf("Compiler: MSVC %d", _MSC_VER);
+    std::snprintf(comp, sizeof(comp), "MSVC %d", _MSC_VER);
 #elif defined(__GNUC__)
-    std::printf("Compiler: GCC %d.%d", __GNUC__, __GNUC_MINOR__);
+    std::snprintf(comp, sizeof(comp), "GCC %d.%d", __GNUC__, __GNUC_MINOR__);
 #else
-    std::printf("Compiler: unknown");
+    std::snprintf(comp, sizeof(comp), "unknown");
 #endif
+    meta.compiler = comp;
+
 #if defined(__AVX512F__)
-    std::printf(" | AVX-512");
+    meta.simd = "AVX-512";
 #elif defined(__AVX2__)
-    std::printf(" | AVX2");
+    meta.simd = "AVX2";
 #elif defined(__ARM_NEON) || defined(__aarch64__) || defined(_M_ARM64)
-    std::printf(" | NEON");
+    meta.simd = "NEON";
 #else
-    std::printf(" | baseline SIMD");
+    meta.simd = "baseline SIMD";
 #endif
+
 #if defined(NDEBUG)
-    std::printf(" | Release\n");
+    meta.build = "Release";
+    std::printf("Compiler: %s | %s | Release\n", meta.compiler.c_str(), meta.simd.c_str());
 #else
-    std::printf(" | NOT A RELEASE BUILD, ignore these timings\n");
+    meta.build = "Debug";
+    std::printf("Compiler: %s | %s | NOT A RELEASE BUILD, ignore these timings\n",
+                meta.compiler.c_str(), meta.simd.c_str());
 #endif
 }
 
@@ -380,11 +390,22 @@ static void sweep_lanes(std::index_sequence<Is...>, const uint64_t* a, size_t co
 }
 
 int main(int argc, char** argv) {
-    print_build_info();
+
+    MlpRunMeta meta{};
+    meta.reps = kReps;
+    print_build_info(meta);
+
+#ifndef MLP_DEFAULT_OUT
+#define MLP_DEFAULT_OUT "data/latest_run.js"
+#endif
+    const char* out_path = MLP_DEFAULT_OUT;
+
     bool allow_large_pages = true;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--4k") == 0) {
             allow_large_pages = false;
+        } else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+            out_path = argv[++i];
         }
     }
 
@@ -392,7 +413,7 @@ int main(int argc, char** argv) {
     constexpr size_t count = 1ULL << 27;
     constexpr uint64_t total_loads = 4'000'000;
 
-    uint64_t* a = alloc_huge_array(count, allow_large_pages);
+    uint64_t* a = alloc_huge_array(count, allow_large_pages, meta.page_info);
     if (!a) {
         std::fprintf(stderr, "Allocation failed\n");
         return 1;
@@ -450,13 +471,29 @@ int main(int argc, char** argv) {
 
     std::printf("\n--- Sample Summary ---\n");
     double t1 = lemire_samples.front().min_ns;
-    print_mlp_summary("Lemire 1D",         lemire_samples, t1);
-    print_mlp_summary("Fanout w=8",        w8_samples,     t1);
-    print_mlp_summary("Fanout w=4",        w4_samples,     t1);
-    print_mlp_summary("Fanout w=16",       w16_samples,    t1);
-    print_mlp_summary("Fanout w=16 + pf",  w16_pf_samples, t1);
+    meta.t1_ns = t1;
 
+    std::vector<MlpSummary> summary_rows = {
+        print_mlp_summary("Lemire 1D",        lemire_samples, t1),
+        print_mlp_summary("Fanout w=8",       w8_samples,     t1),
+        print_mlp_summary("Fanout w=4",       w4_samples,     t1),
+        print_mlp_summary("Fanout w=16",      w16_samples,    t1),
+        print_mlp_summary("Fanout w=16 + pf", w16_pf_samples, t1),
+    };
+
+    if (out_path) {
+        if (write_mlp_run_js(out_path, meta, summary_rows, {
+                {"Lemire 1D",        &lemire_samples},
+                {"Fanout w=8",       &w8_samples},
+                {"Fanout w=4",       &w4_samples},
+                {"Fanout w=16",      &w16_samples},
+                {"Fanout w=16 + pf", &w16_pf_samples}
+            })) {
+            std::printf("\nWrote report: %s\n", out_path);
+            }
+    }
     std::printf("\n(sink=%llu)\n", static_cast<unsigned long long>(sink));
+
     free_huge_array(a);
     return 0;
 }

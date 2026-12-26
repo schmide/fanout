@@ -6,10 +6,15 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-add_executable(mlp_bench main.cpp)
+add_executable(mlp_bench main.cpp
+        mlp_report.h)
 
 target_compile_features(mlp_bench PRIVATE cxx_std_20)
 set_target_properties(mlp_bench PROPERTIES CXX_EXTENSIONS OFF)
+
+target_compile_definitions(mlp_bench PRIVATE
+        MLP_DEFAULT_OUT="${CMAKE_SOURCE_DIR}/data/latest_run.js"
+)
 
 if(MSVC)
     set(WARN_FLAGS /W4)
