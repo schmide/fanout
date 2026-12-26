@@ -340,7 +340,7 @@ static double fit_hinge_sparse(const std::vector<MlpSample>& s, double t1_ns) {
         double k = k10 * 0.1;
         double err = 0.0;
         for (const auto& pt : s) {
-            double actual = t1_ns / pt.median_ns;
+            double actual = t1_ns / pt.min_ns;
             double pred   = std::min(static_cast<double>(pt.lanes), k);
             double d      = actual - pred;
             err += d * d;
@@ -358,20 +358,20 @@ static void print_mlp_summary(const char* name,
                               double t1_ns) {
     if (s.size() < 3 || t1_ns <= 0.0) return;
 
-    double floor_ns = s[0].median_ns;
+    double floor_ns = s[0].min_ns;
     for (size_t i = 2; i < s.size(); ++i) {
         floor_ns = std::min(floor_ns,
-            middle_of_3(s[i - 2].median_ns, s[i - 1].median_ns, s[i].median_ns));
+            middle_of_3(s[i - 2].min_ns, s[i - 1].min_ns, s[i].min_ns));
     }
 
     double max_x      = static_cast<double>(s.back().lanes);
-    double median_est = t1_ns / floor_ns;
+    double min_est = t1_ns / floor_ns;
     double hinge_est  = fit_hinge_sparse(s, t1_ns);
 
     std::printf("%-24s | Hinge: %s%5.1f | 3-pt floor: %s%5.1f (%.2f ns/load)\n",
                 name,
                 (max_x >= 1.5 * hinge_est  ? "About " : "At least "), hinge_est,
-                (max_x >= 1.5 * median_est ? "About " : "At least "), median_est,
+                (max_x >= 1.5 * min_est ? "About " : "At least "), min_est,
                 floor_ns);
 }
 
@@ -382,8 +382,8 @@ void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t&
         return measure_lemire<Lanes>(a, count, total_loads, seed, sink);
     });
     samples.push_back({Lanes, s.median, s.min});
-    std::printf("Lemire  lanes=%3zu                     -> %6.2f ns/load  (min %6.2f)\n",
-                Lanes, s.median, s.min);
+    std::printf("Lemire  lanes=%3zu                     -> %6.2f ns/load  (median %6.2f)\n",
+                Lanes, s.min, s.median);
 }
 
 template <size_t Chains, size_t Width, bool PrefetchPair = false>
@@ -392,8 +392,8 @@ void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t&
         return measure_fanout<Chains, Width, PrefetchPair>(a, count, total_loads, seed, sink);
     });
     samples.push_back({Chains * Width, s.median, s.min});
-    std::printf("Fanout  chains=%2zu  width=%2zu (%3zu) %s  -> %6.2f ns/load  (min %6.2f)\n",
-                Chains, Width, Chains * Width, PrefetchPair ? "pf" : "  ", s.median, s.min);
+    std::printf("Fanout  chains=%2zu  width=%2zu (%3zu) %s  -> %6.2f ns/load  (median %6.2f)\n",
+                Chains, Width, Chains * Width, PrefetchPair ? "pf" : "  ", s.min, s.median);
 }
 
 // Print what this binary really is, so results cannot be attributed to the wrong profile.
@@ -452,7 +452,7 @@ int main(int argc, char** argv) {
     std::printf("Initializing 1 GiB Sattolo cycle...\n");
     init_sattolo_cycle(a, count, 42);  // also serves as warmup
     report_huge_backing();
-    std::printf("Median of %d runs per config\n", kReps);
+    std::printf("Minimum of %d runs per config\n", kReps);
 
     uint64_t sink = 0;
 
@@ -513,7 +513,7 @@ int main(int argc, char** argv) {
     std::printf("\n--- Sample Summary ---\n");
 
 
-    double t1 = lemire_samples.front().median_ns;
+    double t1 = lemire_samples.front().min_ns;
     print_mlp_summary("Lemire 1D",         lemire_samples, t1);
     print_mlp_summary("Fanout w=8",        w8_samples,     t1);
     print_mlp_summary("Fanout w=4",        w4_samples,     t1);
