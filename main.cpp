@@ -172,6 +172,11 @@ void init_sattolo_cycle(uint64_t* a, size_t count, uint64_t seed) {
     }
 }
 
+#if defined(__clang__)
+#define CLANG_UNROLL _Pragma("clang loop unroll(full)")
+#else
+#define CLANG_UNROLL
+#endif
 
 // 1. Lemire's baseline: `Lanes` independent serial pointer chases (fold-unrolled to block MSVC loop interchange).
 template <size_t Lanes>
@@ -253,26 +258,46 @@ double measure_fanout(const uint64_t* __restrict a,
     std::mt19937_64 rng(67890 + Chains * 100 + Width + seed * 1000003);
     for (size_t c = 0; c < Chains; ++c) idx[c] = rng() % count;
 
-    uint64_t acc = 0;
     uint64_t steps = total_loads / (Chains * Width);
     auto t0 = std::chrono::steady_clock::now();
+#if defined(__SSE2__) || defined(_M_X64)
+    // Explicitly offload sink loads/XORs to the FP/Vector pipe
+    // so the Integer Scheduler stays free for address generation.
+    __m128i acc_v = _mm_setzero_si128();
+#else
+    uint64_t acc = 0;
+#endif
 
     for (uint64_t s = 0; s < steps; ++s) {
+        CLANG_UNROLL
         for (size_t c = 0; c < Chains; ++c) {
             uint64_t base = idx[c] & mask;
             uint64_t next = idx[c] = a[idx[c]];
             if constexpr (PrefetchPair) prefetch_line(&a[next ^ 8]);
             for (size_t i = 0; i < Width; ++i) {
                 uint64_t target = a[base + i];
+#if defined(__SSE2__) || defined(_M_X64)
+                acc_v = _mm_xor_si128(
+                    acc_v,
+                    _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&a[target]))
+                );
+#else
                 acc ^= a[target];
+#endif
             }
         }
     }
 
     auto t1 = std::chrono::steady_clock::now();
 
+#if defined(__SSE2__) || defined(_M_X64)
+    uint64_t acc = static_cast<uint64_t>(_mm_cvtsi128_si64(acc_v));
     for (size_t c = 0; c < Chains; ++c) acc ^= idx[c];
     sink ^= acc;
+#else
+    for (size_t c = 0; c < Chains; ++c) acc ^= idx[c];
+    sink ^= acc;
+#endif
 
     double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
     return ns / static_cast<double>(steps * Chains * Width);
