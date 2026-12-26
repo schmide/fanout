@@ -16,7 +16,7 @@ if(MSVC)
     set(RELEASE_FLAGS /O2)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # clang-cl on Windows needs /clang: to forward GNU-style flags
-        list(APPEND RELEASE_FLAGS /clang:-fno-vectorize /clang:-fno-slp-vectorize)
+        list(APPEND RELEASE_FLAGS /clang:-march=native /clang:-fno-vectorize /clang:-fno-slp-vectorize)
     else()
         list(APPEND RELEASE_FLAGS /Qvec-)
     endif()
@@ -32,7 +32,7 @@ else()
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # Clang emits microcoded vpgatherqq on Zen 5 unless both vectorizers are disabled
-       list(APPEND RELEASE_FLAGS -fno-vectorize -fno-slp-vectorize)
+        list(APPEND RELEASE_FLAGS -fno-vectorize -fno-slp-vectorize)
     endif()
 endif()
 
