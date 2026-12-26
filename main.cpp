@@ -392,20 +392,24 @@ static void sweep_lanes(std::index_sequence<Is...>, const uint64_t* a, size_t co
 int main(int argc, char** argv) {
 
     MlpRunMeta meta{};
+    meta.cpu  = mlp_detect_cpu_brand();
     meta.reps = kReps;
     print_build_info(meta);
 
 #ifndef MLP_DEFAULT_OUT
 #define MLP_DEFAULT_OUT "data/latest_run.js"
 #endif
-    const char* out_path = MLP_DEFAULT_OUT;
 
+    const char* outdir  = "web";
+    const char* runname = "";
     bool allow_large_pages = true;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--4k") == 0) {
             allow_large_pages = false;
-        } else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
-            out_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--outdir") == 0 && i + 1 < argc) {
+            outdir = argv[++i];
+        } else if (std::strcmp(argv[i], "--runname") == 0 && i + 1 < argc) {
+            runname = argv[++i];
         }
     }
 
@@ -481,17 +485,20 @@ int main(int argc, char** argv) {
         print_mlp_summary("Fanout w=16 + pf", w16_pf_samples, t1),
     };
 
-    if (out_path) {
-        if (write_mlp_run_js(out_path, meta, summary_rows, {
-                {"Lemire 1D",        &lemire_samples},
-                {"Fanout w=8",       &w8_samples},
-                {"Fanout w=4",       &w4_samples},
-                {"Fanout w=16",      &w16_samples},
-                {"Fanout w=16 + pf", &w16_pf_samples}
-            })) {
-            std::printf("\nWrote report: %s\n", out_path);
-            }
+    std::vector<MlpSeriesRef> series = {
+        {"Lemire 1D",        &lemire_samples},
+        {"Fanout w=8",       &w8_samples},
+        {"Fanout w=4",       &w4_samples},
+        {"Fanout w=16",      &w16_samples},
+        {"Fanout w=16 + pf", &w16_pf_samples},
+    };
+
+    std::string slug;
+    if (write_mlp_run(outdir, runname, meta, summary_rows, series, &slug)) {
+        std::printf("\nWrote %s/%s.js and %s/%s.html\n",
+                    outdir, slug.c_str(), outdir, slug.c_str());
     }
+
     std::printf("\n(sink=%llu)\n", static_cast<unsigned long long>(sink));
 
     free_huge_array(a);

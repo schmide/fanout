@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>MLP Bench Telemetry</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+    <style>
+        body {
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+            font-family: monospace;
+            margin: 20px;
+        }
+
+        #run-header {
+            margin: 0 0 12px 0;
+            font-size: 13px;
+            line-height: 1.6;
+        }
+
+        .run-meta-line {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .run-badge {
+            color: #9cdcfe;
+            font-weight: bold;
+        }
+
+        #error-box {
+            color: #ff6b6b;
+            background: #2d1b1b;
+            padding: 12px;
+            border: 1px solid #ff6b6b;
+            display: none;
+            margin-bottom: 12px;
+            white-space: pre-wrap;
+        }
+
+        #filter-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            background: #252526;
+            border: 1px solid #3c3c3c;
+            padding: 10px 14px;
+            margin-bottom: 8px;
+            align-items: center;
+        }
+
+        .filter-group {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            border-right: 1px solid #3c3c3c;
+            padding-right: 14px;
+        }
+
+        .filter-group:last-child {
+            border-right: none;
+            padding-right: 0;
+        }
+
+        .filter-label {
+            color: #858585;
+            font-size: 12px;
+            margin-right: 4px;
+            text-transform: uppercase;
+        }
+
+        .toggle-btn {
+            background: #333337;
+            color: #888;
+            border: 1px solid #454545;
+            padding: 4px 9px;
+            font-family: monospace;
+            font-size: 12px;
+            cursor: pointer;
+            user-select: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .toggle-btn:hover {
+            border-color: #666;
+        }
+
+        .toggle-btn.active {
+            background: #0e639c;
+            color: #ffffff;
+            border-color: #1177bb;
+            font-weight: bold;
+        }
+
+        #readout-bar {
+            background: #252526;
+            border: 1px solid #3c3c3c;
+            border-bottom: none;
+            padding: 7px 14px;
+            font-size: 12px;
+            min-height: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .readout-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 16px;
+            align-items: center;
+        }
+
+        .readout-lane {
+            color: #9cdcfe;
+            font-weight: bold;
+            min-width: 92px;
+        }
+
+        .readout-run {
+            color: #ce9178;
+            font-weight: bold;
+            min-width: 140px;
+        }
+
+        .readout-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .swatch {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+        }
+
+        #chart-container {
+            width: 100%;
+            height: 560px;
+            background-color: #252526;
+            border: 1px solid #3c3c3c;
+        }
+
+        #bottom-panel {
+            display: grid;
+            grid-template-columns: minmax(460px, 1fr) minmax(340px, 1fr);
+            gap: 12px;
+            margin-top: 12px;
+        }
+
+        .panel-box {
+            background: #252526;
+            border: 1px solid #3c3c3c;
+            padding: 12px 14px;
+        }
+
+        .panel-title {
+            color: #858585;
+            font-size: 12px;
+            text-transform: uppercase;
+            margin-bottom: 8px;
+        }
+
+        table.summary-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+        }
+
+        table.summary-table th,
+        table.summary-table td {
+            text-align: right;
+            padding: 5px 8px;
+            border-bottom: 1px solid #333337;
+        }
+
+        table.summary-table th.left,
+        table.summary-table td.left {
+            text-align: left;
+        }
+
+        table.summary-table tr.run-divider td {
+            border-top: 2px solid #454545;
+        }
+
+        table.summary-table th {
+            color: #9cdcfe;
+            font-weight: normal;
+        }
+
+        #analysis-text {
+            width: 100%;
+            height: 185px;
+            box-sizing: border-box;
+            background: #1e1e1e;
+            color: #d4d4d4;
+            border: 1px solid #3c3c3c;
+            padding: 8px 10px;
+            font-family: monospace;
+            font-size: 12px;
+            line-height: 1.45;
+            resize: vertical;
+        }
+    </style>
+</head>
+<body>
+<div id="run-header">Loading...</div>
+<div id="error-box"></div>
+<div id="filter-bar"></div>
+<div id="readout-bar"><div class="readout-row"><span class="readout-lane">Hover chart</span></div></div>
+<div id="chart-container"></div>
+
+<div id="bottom-panel">
+    <div class="panel-box">
+        <div class="panel-title">Sample Summary</div>
+        <table class="summary-table">
+            <thead id="summary-head"></thead>
+            <tbody id="summary-body"></tbody>
+        </table>
+    </div>
+    <div class="panel-box">
+        <div class="panel-title">Analysis</div>
+        <textarea id="analysis-text" placeholder="Notes / write-up for this view..."></textarea>
+    </div>
+</div>
+
+<script>
+    window.mlpRuns = [];
+    window.mlpLoadErrors = [];
+    const rawParam = new URLSearchParams(location.search).get('run') || '';
+    const requestedNames = rawParam
+        .split(',')
+        .map(s => s.trim())
+        .filter(s => /^[\w.-]+$/.test(s));
+
+    for (const n of requestedNames) {
+        document.write(`<script>window.__mlpLoadingName = ${JSON.stringify(n)};<\/script>`);
+        document.write(`<script src="${n}.js" onerror="window.mlpLoadErrors.push(${JSON.stringify(n)})"><\/script>`);
+        document.write(`<script>if (window.mlpRuns.length && !window.mlpRuns[window.mlpRuns.length - 1]._name) window.mlpRuns[window.mlpRuns.length - 1]._name = window.__mlpLoadingName;<\/script>`);
+    }
+</script>
+
+<script>
+    const errBox = document.getElementById('error-box');
+    function showError(msg) {
+        errBox.style.display = 'block';
+        errBox.innerText += msg + '\n';
+    }
+
+    // Monotone cubic Hermite (PCHIP) resampler for uneven X grids.
+    // Rounds the knee without overshooting a flat plateau.
+    function pchipResample(pts, steps = 12) {
+        const n = pts.length;
+        if (n < 3) return pts;
+
+        const h = [], d = [];
+        for (let i = 0; i < n - 1; i++) {
+            h[i] = pts[i + 1][0] - pts[i][0];
+            d[i] = (pts[i + 1][1] - pts[i][1]) / h[i];
+        }
+
+        const m = new Array(n);
+        m[0] = d[0];
+        m[n - 1] = d[n - 2];
+        for (let i = 1; i < n - 1; i++) {
+            if (d[i - 1] * d[i] <= 0) {
+                m[i] = 0;
+            } else {
+                const w1 = 2 * h[i] + h[i - 1];
+                const w2 = h[i] + 2 * h[i - 1];
+                m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+            }
+        }
+
+        const out = [];
+        for (let i = 0; i < n - 1; i++) {
+            const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+            for (let s = 0; s < steps; s++) {
+                const t = s / steps, t2 = t * t, t3 = t2 * t;
+                const y = (2 * t3 - 3 * t2 + 1) * y0
+                    + (t3 - 2 * t2 + t)     * h[i] * m[i]
+                    + (-2 * t3 + 3 * t2)    * y1
+                    + (t3 - t2)             * h[i] * m[i + 1];
+                out.push([x0 + t * h[i], Number(y.toFixed(3))]);
+            }
+        }
+        out.push(pts[n - 1]);
+        return out;
+    }
+
+    if (window.mlpLoadErrors.length) {
+        showError('Failed to load: ' + window.mlpLoadErrors.map(n => `${n}.js`).join(', '));
+    }
+
+    if (typeof echarts === 'undefined') {
+        showError('Error: echarts is not loaded. Check the <script src="..."> tag.');
+        document.getElementById('run-header').innerText = 'Load Failed';
+    } else if (!requestedNames.length) {
+        showError('No run specified. Open a <run>.html stub in web/, or pass metrics.html?run=<slug>');
+        document.getElementById('run-header').innerText = 'No Run Selected';
+    } else if (!window.mlpRuns.length) {
+        showError('Error: no run data loaded. Check that the .js file exists in web/.');
+        document.getElementById('run-header').innerText = 'Load Failed';
+    } else {
+        const runs = window.mlpRuns;
+        const multiRun = runs.length > 1;
+
+        // Color = sweep, Line style & marker = run
+        const COLORS = ['#569cd6', '#4ec9b0', '#dcdcaa', '#f44747', '#c586c0'];
+        const LINE_TYPES = ['solid', 'dashed', 'dotted'];
+        const LINE_GLYPHS = ['───', '- -', '···'];
+        const SYMBOLS = ['circle', 'diamond', 'triangle', 'rect'];
+
+        const sweepNames = [];
+        runs.forEach(run => {
+            (run.series || []).forEach(s => {
+                if (!sweepNames.includes(s.name)) sweepNames.push(s.name);
+            });
+        });
+        const sweepColor = (name) => COLORS[sweepNames.indexOf(name) % COLORS.length];
+
+        // Header with metadata per run
+        const headerEl = document.getElementById('run-header');
+        headerEl.innerHTML = '';
+        runs.forEach((run, rIdx) => {
+            const m = run.meta;
+            const line = document.createElement('div');
+            line.className = 'run-meta-line';
+            const prefix = multiRun
+                ? `<span class="run-badge">${LINE_GLYPHS[rIdx % LINE_GLYPHS.length]} ${run._name}</span>`
+                : `<span class="run-badge">${run._name}</span>`;
+            const cpuPart = m.cpu ? `${m.cpu} | ` : '';
+            line.innerHTML = `${prefix}<span>${cpuPart}${m.compiler} | ${m.simd} | ${m.build} | ${m.page_info} | t1=${m.t1_ns.toFixed(2)} ns | ${m.timestamp}</span>`;
+            headerEl.appendChild(line);
+        });
+
+        // State
+        let yMode = 'mlp';       // 'mlp' or 'ns'
+        let logY = false;
+        let smoothLines = true; // off by default; PCHIP on sparse curves when toggled on
+        const visibleRuns = new Set(runs.map((_, i) => i));
+        const visibleCurves = new Set(sweepNames);
+
+        const chartDom = document.getElementById('chart-container');
+        const myChart = echarts.init(chartDom, 'dark');
+        const readoutBar = document.getElementById('readout-bar');
+
+        function transformY(ns, t1) {
+            return yMode === 'mlp' ? (t1 / ns) : ns;
+        }
+
+        function buildSeries() {
+            const out = [];
+            runs.forEach((run, rIdx) => {
+                const runOn = visibleRuns.has(rIdx);
+                const t1 = run.meta.t1_ns;
+                const lineType = LINE_TYPES[rIdx % LINE_TYPES.length];
+                const symbol = SYMBOLS[rIdx % SYMBOLS.length];
+
+                (run.series || []).forEach((s) => {
+                    const isSparse = s.data.length <= 16;
+                    const color = sweepColor(s.name);
+                    const raw = (runOn && visibleCurves.has(s.name))
+                        ? s.data.map(pt => [pt[0], Number(transformY(pt[1], t1).toFixed(3))])
+                        : [];
+
+                    out.push({
+                        name: multiRun ? `${run._name} | ${s.name}` : s.name,
+                        type: 'line',
+                        smooth: false,
+                        animation: false,
+                        showSymbol: false,
+                        lineStyle: { width: 2, color: color, type: lineType },
+                        itemStyle: { color: color },
+                        data: (smoothLines && isSparse) ? pchipResample(raw) : raw
+                    });
+
+                    if (isSparse && raw.length) {
+                        out.push({
+                            name: (multiRun ? `${run._name} | ${s.name}` : s.name) + ' (measured)',
+                            type: 'scatter',
+                            animation: false,
+                            silent: true,
+                            z: 20,
+                            symbol: symbol,
+                            symbolSize: 7,
+                            itemStyle: {
+                                color: '#252526',
+                                borderColor: color,
+                                borderWidth: 1.5
+                            },
+                            data: raw
+                        });
+                    }
+                });
+            });
+            return out;
+        }
+        function renderChart() {
+            const useLog = (yMode === 'ns' && logY);
+            myChart.setOption({
+                animation: false,
+                backgroundColor: '#252526',
+                tooltip: {
+                    show: true,
+                    trigger: 'axis',
+                    axisPointer: { type: 'line', snap: false },
+                    formatter: () => '',
+                    backgroundColor: 'transparent',
+                    borderWidth: 0,
+                    extraCssText: 'box-shadow:none;pointer-events:none;'
+                },
+                grid: { left: 64, right: 24, top: 28, bottom: 52 },
+                xAxis: {
+                    type: 'value',
+                    name: 'Offered Lanes',
+                    nameLocation: 'middle',
+                    nameGap: 30,
+                    min: 1,
+                    max: 128,
+                    splitLine: { lineStyle: { color: '#333337' } }
+                },
+                yAxis: {
+                    type: useLog ? 'log' : 'value',
+                    name: yMode === 'mlp' ? 'Effective MLP (t1 / ns)' : 'ns / load',
+                    min: useLog ? 'dataMin' : 0,
+                    splitLine: { lineStyle: { color: '#333337' } }
+                },
+                series: buildSeries()
+            }, true);
+        }
+
+        // Static rollover bar (one row per visible run, reads min_ns at pt[1])
+        myChart.on('updateAxisPointer', (ev) => {
+            if (!ev.axesInfo || !ev.axesInfo.length) return;
+            const hoveredX = Math.round(ev.axesInfo[0].value);
+            const unit = yMode === 'mlp' ? '' : ' ns';
+
+            let rowsHtml = '';
+            const firstVisible = [...visibleRuns][0];
+            runs.forEach((run, rIdx) => {
+                if (!visibleRuns.has(rIdx)) return;
+                const t1 = run.meta.t1_ns;
+                let row = '<div class="readout-row">';
+                if (multiRun) {
+                    row += `<span class="readout-run">${LINE_GLYPHS[rIdx % LINE_GLYPHS.length]} ${run._name}</span>`;
+                }
+                if (!multiRun || rIdx === firstVisible) {
+                    row += `<span class="readout-lane">lanes=${hoveredX}</span>`;
+                } else {
+                    row += `<span class="readout-lane"></span>`;
+                }
+
+                (run.series || []).forEach((s) => {
+                    if (!visibleCurves.has(s.name)) return;
+                    let best = null;
+                    let bestDist = Infinity;
+                    for (const pt of s.data) {
+                        const d = Math.abs(pt[0] - hoveredX);
+                        if (d < bestDist) { bestDist = d; best = pt; }
+                    }
+                    if (!best) return;
+                    const yVal = transformY(best[1], t1).toFixed(2);
+                    const laneNote = (best[0] !== hoveredX) ? ` @${best[0]}` : '';
+                    row += `<span class="readout-item">` +
+                        `<span class="swatch" style="background:${sweepColor(s.name)}"></span>` +
+                        `${s.name}: <b>${yVal}${unit}</b>${laneNote}</span>`;
+                });
+                row += '</div>';
+                rowsHtml += row;
+            });
+
+            readoutBar.innerHTML = rowsHtml || '<div class="readout-row"><span class="readout-lane">No runs visible</span></div>';
+        });
+
+        // Build filter bar
+        const filterBar = document.getElementById('filter-bar');
+
+        function addGroup(label, buttons) {
+            const g = document.createElement('div');
+            g.className = 'filter-group';
+            const lbl = document.createElement('span');
+            lbl.className = 'filter-label';
+            lbl.innerText = label + ':';
+            g.appendChild(lbl);
+            buttons.forEach(b => g.appendChild(b));
+            filterBar.appendChild(g);
+        }
+
+        function makeBtn(html, isActive, onClick) {
+            const btn = document.createElement('button');
+            btn.className = 'toggle-btn' + (isActive ? ' active' : '');
+            btn.innerHTML = html;
+            btn.onclick = onClick;
+            return btn;
+        }
+
+        // View group
+        const btnMlp = makeBtn('Effective MLP', true, () => {
+            yMode = 'mlp';
+            btnMlp.classList.add('active');
+            btnNs.classList.remove('active');
+            btnLog.classList.remove('active');
+            logY = false;
+            renderChart();
+        });
+        const btnNs = makeBtn('ns/load', false, () => {
+            yMode = 'ns';
+            btnNs.classList.add('active');
+            btnMlp.classList.remove('active');
+            renderChart();
+        });
+        const btnLog = makeBtn('Log Y', false, () => {
+            if (yMode !== 'ns') {
+                yMode = 'ns';
+                btnNs.classList.add('active');
+                btnMlp.classList.remove('active');
+            }
+            logY = !logY;
+            btnLog.classList.toggle('active', logY);
+            renderChart();
+        });
+        const btnSmooth = makeBtn('Smooth', true, () => {
+            smoothLines = !smoothLines;
+            btnSmooth.classList.toggle('active', smoothLines);
+            renderChart();
+        });
+        addGroup('View', [btnMlp, btnNs, btnLog, btnSmooth]);
+
+        // Runs group (only when comparing multiple runs)
+        if (multiRun) {
+            const runBtns = runs.map((run, rIdx) =>
+                makeBtn(`${LINE_GLYPHS[rIdx % LINE_GLYPHS.length]} ${run._name}`, true, function () {
+                    if (visibleRuns.has(rIdx)) {
+                        visibleRuns.delete(rIdx);
+                        this.classList.remove('active');
+                    } else {
+                        visibleRuns.add(rIdx);
+                        this.classList.add('active');
+                    }
+                    renderChart();
+                })
+            );
+            addGroup('Runs', runBtns);
+        }
+
+        // Curves group (with color swatches)
+        const curveBtns = sweepNames.map((name) =>
+            makeBtn(`<span class="swatch" style="background:${sweepColor(name)}"></span>${name}`, true, function () {
+                if (visibleCurves.has(name)) {
+                    visibleCurves.delete(name);
+                    this.classList.remove('active');
+                } else {
+                    visibleCurves.add(name);
+                    this.classList.add('active');
+                }
+                renderChart();
+            })
+        );
+        addGroup('Curves', curveBtns);
+
+        // Populate Summary Table
+        const thead = document.getElementById('summary-head');
+        thead.innerHTML = multiRun
+            ? '<tr><th class="left">Run</th><th class="left">Sweep</th><th>Hinge</th><th>3-pt Floor</th><th>ns/load</th></tr>'
+            : '<tr><th class="left">Sweep</th><th>Hinge</th><th>3-pt Floor</th><th>ns/load</th></tr>';
+
+        const tbody = document.getElementById('summary-body');
+        runs.forEach((run, rIdx) => {
+            (run.summary || []).forEach((r, rowIdx) => {
+                const tr = document.createElement('tr');
+                if (multiRun && rIdx > 0 && rowIdx === 0) tr.className = 'run-divider';
+                const runCol = multiRun
+                    ? `<td class="left">${rowIdx === 0 ? `${LINE_GLYPHS[rIdx % LINE_GLYPHS.length]} ${run._name}` : ''}</td>`
+                    : '';
+                tr.innerHTML =
+                    runCol +
+                    `<td class="left">${r.name}</td>` +
+                    `<td>${r.hinge_qual} ${r.hinge.toFixed(1)}</td>` +
+                    `<td>${r.floor_qual} ${r.floor_mlp.toFixed(1)}</td>` +
+                    `<td>${r.floor_ns.toFixed(2)}</td>`;
+                tbody.appendChild(tr);
+            });
+        });
+
+        // Persist analysis notes per view key in localStorage
+        const analysisEl = document.getElementById('analysis-text');
+        const noteKey = multiRun
+            ? `mlp_bench_notes_${runs.map(r => r._name).join(',')}`
+            : `mlp_bench_notes_${runs[0]._name}_${runs[0].meta.timestamp}`;
+        analysisEl.value = localStorage.getItem(noteKey) || (runs[0].analysis || '');
+        analysisEl.addEventListener('input', () => {
+            localStorage.setItem(noteKey, analysisEl.value);
+        });
+
+        renderChart();
+        window.addEventListener('resize', () => myChart.resize());
+    }
+</script>
+</body>
+</html>
