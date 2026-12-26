@@ -1,15 +1,19 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <random>
-#include <type_traits>
 #include <utility>
-#include <atomic>
+#include <vector>
 
+#if defined(__SSE2__) || defined(_M_X64)
+#define MLP_SSE2 1
+#include <emmintrin.h>
+#endif
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
@@ -172,7 +176,7 @@ void init_sattolo_cycle(uint64_t* a, size_t count, uint64_t seed) {
     }
 }
 
-// 1. Lemire's baseline: `Lanes` independent serial pointer chases (fold-unrolled to block MSVC loop interchange).
+// 1. Lemire's baseline: `Lanes` independent serial pointer chases.
 template <size_t Lanes>
 double measure_lemire(const uint64_t* __restrict a,
                       size_t count,
@@ -227,9 +231,10 @@ double measure_fanout(const uint64_t* __restrict a,
 
     uint64_t steps = total_loads / (Chains * Width);
     auto t0 = std::chrono::steady_clock::now();
-#if defined(__SSE2__) || defined(_M_X64)
-    // Explicitly offload sink loads/XORs to the FP/Vector pipe
-    // so the Integer Scheduler stays free for address generation.
+#if defined(MLP_SSE2)
+    // Keep the missed values and their XORs in vector registers. On Zen 5 this is faster than
+    // integer registers (likely because waiting XORs stop crowding the integer scheduler), and
+    // it makes every compiler do the same thing.
     __m128i acc_v = _mm_setzero_si128();
 #else
     uint64_t acc = 0;
@@ -242,7 +247,7 @@ double measure_fanout(const uint64_t* __restrict a,
             if constexpr (PrefetchPair) prefetch_line(&a[next ^ 8]);
             for (size_t i = 0; i < Width; ++i) {
                 uint64_t target = a[base + i];
-#if defined(__SSE2__) || defined(_M_X64)
+#if defined(MLP_SSE2)
                 acc_v = _mm_xor_si128(
                     acc_v,
                     _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&a[target]))
@@ -256,14 +261,11 @@ double measure_fanout(const uint64_t* __restrict a,
 
     auto t1 = std::chrono::steady_clock::now();
 
-#if defined(__SSE2__) || defined(_M_X64)
+#if defined(MLP_SSE2)
     uint64_t acc = static_cast<uint64_t>(_mm_cvtsi128_si64(acc_v));
-    for (size_t c = 0; c < Chains; ++c) acc ^= idx[c];
-    sink ^= acc;
-#else
-    for (size_t c = 0; c < Chains; ++c) acc ^= idx[c];
-    sink ^= acc;
 #endif
+    for (size_t c = 0; c < Chains; ++c) acc ^= idx[c];
+    sink ^= acc;
 
     double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
     return ns / static_cast<double>(steps * Chains * Width);
@@ -287,14 +289,15 @@ Stats repeat(F&& f) {
 
 struct MlpSample {
     size_t lanes;
-    double median_ns;
     double min_ns;
 };
 
+// One odd sample out of three neighbors is ignored.
 static double middle_of_3(double a, double b, double c) {
     return std::max(std::min(a, b), std::min(std::max(a, b), c));
 }
 
+// Best fit of "perfect scaling up to k, then flat". Works on uneven lane counts.
 static double fit_hinge_sparse(const std::vector<MlpSample>& s, double t1_ns) {
     if (s.empty() || t1_ns <= 0.0) return 0.0;
 
@@ -330,24 +333,23 @@ static void print_mlp_summary(const char* name,
             middle_of_3(s[i - 2].min_ns, s[i - 1].min_ns, s[i].min_ns));
     }
 
-    double max_x      = static_cast<double>(s.back().lanes);
+    double max_x = static_cast<double>(s.back().lanes);
     double min_est = t1_ns / floor_ns;
-    double hinge_est  = fit_hinge_sparse(s, t1_ns);
+    double hinge_est = fit_hinge_sparse(s, t1_ns);
 
     std::printf("%-24s | Hinge: %s%5.1f | 3-pt floor: %s%5.1f (%.2f ns/load)\n",
                 name,
-                (max_x >= 1.5 * hinge_est  ? "About " : "At least "), hinge_est,
+                (max_x >= 1.5 * hinge_est ? "About " : "At least "), hinge_est,
                 (max_x >= 1.5 * min_est ? "About " : "At least "), min_est,
                 floor_ns);
 }
-
 
 template <size_t Lanes>
 void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t& sink, std::vector<MlpSample> &samples) {
     Stats s = repeat([&](uint64_t seed) {
         return measure_lemire<Lanes>(a, count, total_loads, seed, sink);
     });
-    samples.push_back({Lanes, s.median, s.min});
+    samples.push_back({Lanes, s.min});
     std::printf("Lemire  lanes=%3zu                     -> %6.2f ns/load  (median %6.2f)\n",
                 Lanes, s.min, s.median);
 }
@@ -357,7 +359,7 @@ void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t&
     Stats s = repeat([&](uint64_t seed) {
         return measure_fanout<Chains, Width, PrefetchPair>(a, count, total_loads, seed, sink);
     });
-    samples.push_back({Chains * Width, s.median, s.min});
+    samples.push_back({Chains * Width, s.min});
     std::printf("Fanout  chains=%2zu  width=%2zu (%3zu) %s  -> %6.2f ns/load  (median %6.2f)\n",
                 Chains, Width, Chains * Width, PrefetchPair ? "pf" : "  ", s.min, s.median);
 }
@@ -386,7 +388,6 @@ void print_build_info() {
     std::printf(" | NOT A RELEASE BUILD, ignore these timings\n");
 #endif
 }
-
 
 // Runs every lane count: 1, 2, 3 ... up to N.
 template <size_t... Is>
@@ -430,64 +431,48 @@ int main(int argc, char** argv) {
 
     std::printf("\n--- Lemire Baseline (1D lane sweep) ---\n");
     sweep_lanes(std::make_index_sequence<128>{}, a, count, total_loads, sink, lemire_samples);
-/*
-    run_lemire<1>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<8>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<16>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<24>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<32>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<48>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<64>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<96>(a, count, total_loads, sink, lemire_samples);
-    run_lemire<128>(a, count, total_loads, sink, lemire_samples);
-*/
 
     std::printf("\n--- Block Fan-Out: width=8 (64B / 1 line per chain) ---\n");
-    run_fanout<1, 8>(a, count, total_loads, sink, w8_samples);   //   8 in flight
-    run_fanout<2, 8>(a, count, total_loads, sink, w8_samples);   //  16 in flight
-    run_fanout<4, 8>(a, count, total_loads, sink, w8_samples);   //  32 in flight
-    run_fanout<6, 8>(a, count, total_loads, sink, w8_samples);   //  48 in flight
-    run_fanout<8, 8>(a, count, total_loads, sink, w8_samples);   //  64 in flight
-    run_fanout<12, 8>(a, count, total_loads, sink, w8_samples);  //  96 in flight
-    run_fanout<16, 8>(a, count, total_loads, sink, w8_samples);  // 128 in flight
+    run_fanout<1, 8>(a, count, total_loads, sink, w8_samples);   //   8 offered
+    run_fanout<2, 8>(a, count, total_loads, sink, w8_samples);   //  16 offered
+    run_fanout<4, 8>(a, count, total_loads, sink, w8_samples);   //  32 offered
+    run_fanout<6, 8>(a, count, total_loads, sink, w8_samples);   //  48 offered
+    run_fanout<8, 8>(a, count, total_loads, sink, w8_samples);   //  64 offered
+    run_fanout<12, 8>(a, count, total_loads, sink, w8_samples);  //  96 offered
+    run_fanout<16, 8>(a, count, total_loads, sink, w8_samples);  // 128 offered
 
     std::printf("\n--- Block Fan-Out: width=4 (32B / half-line, higher GPR pressure) ---\n");
-    run_fanout<2, 4>(a, count, total_loads, sink, w4_samples);   //   8 in flight
-    run_fanout<4, 4>(a, count, total_loads, sink, w4_samples);   //  16 in flight
-    run_fanout<8, 4>(a, count, total_loads, sink, w4_samples);   //  32 in flight
-    run_fanout<12, 4>(a, count, total_loads, sink, w4_samples);  //  48 in flight (width=4)
-    run_fanout<16, 4>(a, count, total_loads, sink, w4_samples);  //  64 in flight
-    run_fanout<24, 4>(a, count, total_loads, sink, w4_samples);  //  96 in flight
-    run_fanout<32, 4>(a, count, total_loads, sink, w4_samples);  // 128 in flight
+    run_fanout<2, 4>(a, count, total_loads, sink, w4_samples);   //   8 offered
+    run_fanout<4, 4>(a, count, total_loads, sink, w4_samples);   //  16 offered
+    run_fanout<8, 4>(a, count, total_loads, sink, w4_samples);   //  32 offered
+    run_fanout<12, 4>(a, count, total_loads, sink, w4_samples);  //  48 offered
+    run_fanout<16, 4>(a, count, total_loads, sink, w4_samples);  //  64 offered
+    run_fanout<24, 4>(a, count, total_loads, sink, w4_samples);  //  96 offered
+    run_fanout<32, 4>(a, count, total_loads, sink, w4_samples);  // 128 offered
 
     std::printf("\n--- Block Fan-Out: width=16 (128B / 2x 64B lines or 1x 128B line) ---\n");
-    run_fanout<1, 16>(a, count, total_loads, sink, w16_samples);  //  16 in flight
-    run_fanout<2, 16>(a, count, total_loads, sink, w16_samples);  //  32 in flight
-    run_fanout<3, 16>(a, count, total_loads, sink, w16_samples);  //  48 in flight (width=16)
-    run_fanout<4, 16>(a, count, total_loads, sink, w16_samples);  //  64 in flight
-    run_fanout<6, 16>(a, count, total_loads, sink, w16_samples);  //  96 in flight
-    run_fanout<8, 16>(a, count, total_loads, sink, w16_samples);  // 128 in flight
+    run_fanout<1, 16>(a, count, total_loads, sink, w16_samples);  //  16 offered
+    run_fanout<2, 16>(a, count, total_loads, sink, w16_samples);  //  32 offered
+    run_fanout<3, 16>(a, count, total_loads, sink, w16_samples);  //  48 offered
+    run_fanout<4, 16>(a, count, total_loads, sink, w16_samples);  //  64 offered
+    run_fanout<6, 16>(a, count, total_loads, sink, w16_samples);  //  96 offered
+    run_fanout<8, 16>(a, count, total_loads, sink, w16_samples);  // 128 offered
 
     std::printf("\n--- Same, prefetching the second 64B line ---\n");
     run_fanout<1, 16, true>(a, count, total_loads, sink, w16_pf_samples);
     run_fanout<2, 16, true>(a, count, total_loads, sink, w16_pf_samples);
-    run_fanout<3, 16, true>(a, count, total_loads, sink, w16_pf_samples);   // 48 in flight (width=16 pf)
+    run_fanout<3, 16, true>(a, count, total_loads, sink, w16_pf_samples);
     run_fanout<4, 16, true>(a, count, total_loads, sink, w16_pf_samples);
     run_fanout<6, 16, true>(a, count, total_loads, sink, w16_pf_samples);
     run_fanout<8, 16, true>(a, count, total_loads, sink, w16_pf_samples);
 
     std::printf("\n--- Sample Summary ---\n");
-
-
     double t1 = lemire_samples.front().min_ns;
     print_mlp_summary("Lemire 1D",         lemire_samples, t1);
     print_mlp_summary("Fanout w=8",        w8_samples,     t1);
     print_mlp_summary("Fanout w=4",        w4_samples,     t1);
     print_mlp_summary("Fanout w=16",       w16_samples,    t1);
     print_mlp_summary("Fanout w=16 + pf",  w16_pf_samples, t1);
-
-
-
     std::printf("\n(sink=%llu)\n", static_cast<unsigned long long>(sink));
     free_huge_array(buf);
     return 0;
