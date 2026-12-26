@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(__SSE2__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64)
 #define MLP_SSE2 1
 #include <emmintrin.h>
 #endif
@@ -39,12 +39,6 @@ static inline void prefetch_line(const void* p) {
 #endif
 }
 
-struct HugeBuffer {
-    uint64_t* data = nullptr;
-    size_t page_bytes = 4096;
-    bool large_pages = false;
-};
-
 #if defined(_WIN32)
 static bool enable_lock_memory_privilege(DWORD& out_err) {
     HANDLE token = nullptr;
@@ -72,8 +66,7 @@ static bool enable_lock_memory_privilege(DWORD& out_err) {
 }
 #endif
 
-HugeBuffer alloc_huge_array(size_t count, bool allow_large_pages) {
-    HugeBuffer buf{};
+static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages) {
     size_t raw_bytes = count * sizeof(uint64_t);
 
 #if defined(_WIN32)
@@ -87,12 +80,9 @@ HugeBuffer alloc_huge_array(size_t count, bool allow_large_pages) {
                                      MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES,
                                      PAGE_READWRITE);
             if (ptr) {
-                buf.data = static_cast<uint64_t*>(ptr);
-                buf.page_bytes = static_cast<size_t>(large_min);
-                buf.large_pages = true;
                 std::printf("Page size: %zu KiB (Windows MEM_LARGE_PAGES)\n",
-                            buf.page_bytes / 1024);
-                return buf;
+                            static_cast<size_t>(large_min) / 1024);
+                return static_cast<uint64_t*>(ptr);
             }
             std::printf("Large-page VirtualAlloc failed (Win32 error %lu); falling back to 4 KiB.\n",
                         static_cast<unsigned long>(GetLastError()));
@@ -103,55 +93,44 @@ HugeBuffer alloc_huge_array(size_t count, bool allow_large_pages) {
     }
 
     void* ptr = VirtualAlloc(nullptr, raw_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    buf.data = static_cast<uint64_t*>(ptr);
-    buf.page_bytes = 4096;
-    buf.large_pages = false;
     std::printf("Page size: 4 KiB (Windows standard VirtualAlloc%s)\n",
                 allow_large_pages ? " fallback" : ", forced via --4k");
-    return buf;
+    return static_cast<uint64_t*>(ptr);
 
 #elif defined(__linux__)
     constexpr size_t align = 2ULL * 1024 * 1024;
     size_t alloc_bytes = ((raw_bytes + align - 1) / align) * align;
     void* ptr = nullptr;
-    if (posix_memalign(&ptr, align, alloc_bytes) != 0) return buf;
+    if (posix_memalign(&ptr, align, alloc_bytes) != 0) return nullptr;
 
     if (allow_large_pages) {
         if (madvise(ptr, alloc_bytes, MADV_HUGEPAGE) != 0) std::perror("madvise(MADV_HUGEPAGE)");
-        buf.page_bytes = align;
-        buf.large_pages = true;
         std::printf("Page size: 2048 KiB (Linux MADV_HUGEPAGE hint)\n");
     } else {
         if (madvise(ptr, alloc_bytes, MADV_NOHUGEPAGE) != 0) std::perror("madvise(MADV_NOHUGEPAGE)");
-        buf.page_bytes = 4096;
-        buf.large_pages = false;
         std::printf("Page size: 4 KiB (Linux MADV_NOHUGEPAGE, forced via --4k)\n");
     }
-    buf.data = static_cast<uint64_t*>(ptr);
-    return buf;
+    return static_cast<uint64_t*>(ptr);
 
 #else
     constexpr size_t align = 2ULL * 1024 * 1024;
     size_t alloc_bytes = ((raw_bytes + align - 1) / align) * align;
-    buf.data = static_cast<uint64_t*>(std::aligned_alloc(align, alloc_bytes));
-    buf.page_bytes = 4096;
     std::printf("Page size: OS default\n");
-    return buf;
+    return static_cast<uint64_t*>(std::aligned_alloc(align, alloc_bytes));
 #endif
 }
 
-void free_huge_array(HugeBuffer& buf) {
-    if (!buf.data) return;
+static void free_huge_array(uint64_t* ptr) {
+    if (!ptr) return;
 #if defined(_WIN32)
-    VirtualFree(buf.data, 0, MEM_RELEASE);
+    VirtualFree(ptr, 0, MEM_RELEASE);
 #else
-    std::free(buf.data);
+    std::free(ptr);
 #endif
-    buf.data = nullptr;
 }
 
 // Report what the kernel actually backed the array with (MADV_HUGEPAGE is only a hint).
-void report_huge_backing() {
+static void report_huge_backing() {
 #if defined(__linux__)
     if (std::FILE* f = std::fopen("/proc/self/smaps_rollup", "r")) {
         char line[256];
@@ -167,7 +146,7 @@ void report_huge_backing() {
 }
 
 // Sattolo's algorithm: single Hamiltonian cycle of length `count`.
-void init_sattolo_cycle(uint64_t* a, size_t count, uint64_t seed) {
+static void init_sattolo_cycle(uint64_t* a, size_t count, uint64_t seed) {
     for (size_t i = 0; i < count; ++i) a[i] = i;
     std::mt19937_64 rng(seed);
     for (size_t i = count; i > 1; --i) {
@@ -178,11 +157,11 @@ void init_sattolo_cycle(uint64_t* a, size_t count, uint64_t seed) {
 
 // 1. Lemire's baseline: `Lanes` independent serial pointer chases.
 template <size_t Lanes>
-double measure_lemire(const uint64_t* __restrict a,
-                      size_t count,
-                      uint64_t total_loads,
-                      uint64_t seed,
-                      uint64_t& sink) {
+static double measure_lemire(const uint64_t* __restrict a,
+                             size_t count,
+                             uint64_t total_loads,
+                             uint64_t seed,
+                             uint64_t& sink) {
     std::array<uint64_t, Lanes> idx{};
     std::mt19937_64 rng(12345 + Lanes + seed * 1000003);
     for (size_t c = 0; c < Lanes; ++c) idx[c] = rng() % count;
@@ -216,11 +195,11 @@ double measure_lemire(const uint64_t* __restrict a,
 // PrefetchPair (Width 16 only) fetches the other 64B half of the next 128B block early, so its
 // back-half loads are not stuck waiting a full extra miss latency.
 template <size_t Chains, size_t Width, bool PrefetchPair = false>
-double measure_fanout(const uint64_t* __restrict a,
-                      size_t count,
-                      uint64_t total_loads,
-                      uint64_t seed,
-                      uint64_t& sink) {
+static double measure_fanout(const uint64_t* __restrict a,
+                             size_t count,
+                             uint64_t total_loads,
+                             uint64_t seed,
+                             uint64_t& sink) {
     static_assert(Width >= 1 && (Width & (Width - 1)) == 0, "Width must be a power of 2");
     static_assert(!PrefetchPair || Width == 16, "PrefetchPair is for Width == 16");
     constexpr uint64_t mask = ~(uint64_t{Width} - 1ULL);
@@ -275,16 +254,16 @@ double measure_fanout(const uint64_t* __restrict a,
 constexpr int kReps = 11;
 
 struct Stats {
-    double median;
     double min;
+    double median;
 };
 
 template <typename F>
-Stats repeat(F&& f) {
+static Stats repeat(F&& f) {
     std::array<double, kReps> t{};
     for (int r = 0; r < kReps; ++r) t[r] = f(static_cast<uint64_t>(r));
     std::sort(t.begin(), t.end());
-    return {t[kReps / 2], t[0]};
+    return {t[0], t[kReps / 2]};
 }
 
 struct MlpSample {
@@ -327,25 +306,26 @@ static void print_mlp_summary(const char* name,
                               double t1_ns) {
     if (s.size() < 3 || t1_ns <= 0.0) return;
 
-    double floor_ns = s[0].min_ns;
-    for (size_t i = 2; i < s.size(); ++i) {
+    double floor_ns = middle_of_3(s[0].min_ns, s[1].min_ns, s[2].min_ns);
+    for (size_t i = 3; i < s.size(); ++i) {
         floor_ns = std::min(floor_ns,
             middle_of_3(s[i - 2].min_ns, s[i - 1].min_ns, s[i].min_ns));
     }
 
-    double max_x = static_cast<double>(s.back().lanes);
-    double min_est = t1_ns / floor_ns;
+    double max_x     = static_cast<double>(s.back().lanes);
+    double floor_est = t1_ns / floor_ns;
     double hinge_est = fit_hinge_sparse(s, t1_ns);
 
     std::printf("%-24s | Hinge: %s%5.1f | 3-pt floor: %s%5.1f (%.2f ns/load)\n",
                 name,
                 (max_x >= 1.5 * hinge_est ? "About " : "At least "), hinge_est,
-                (max_x >= 1.5 * min_est ? "About " : "At least "), min_est,
+                (max_x >= 1.5 * floor_est ? "About " : "At least "), floor_est,
                 floor_ns);
 }
 
 template <size_t Lanes>
-void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t& sink, std::vector<MlpSample> &samples) {
+static void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads,
+                       uint64_t& sink, std::vector<MlpSample>& samples) {
     Stats s = repeat([&](uint64_t seed) {
         return measure_lemire<Lanes>(a, count, total_loads, seed, sink);
     });
@@ -355,7 +335,8 @@ void run_lemire(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t&
 }
 
 template <size_t Chains, size_t Width, bool PrefetchPair = false>
-void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t& sink, std::vector<MlpSample> &samples) {
+static void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads,
+                       uint64_t& sink, std::vector<MlpSample>& samples) {
     Stats s = repeat([&](uint64_t seed) {
         return measure_fanout<Chains, Width, PrefetchPair>(a, count, total_loads, seed, sink);
     });
@@ -365,7 +346,7 @@ void run_fanout(const uint64_t* a, size_t count, uint64_t total_loads, uint64_t&
 }
 
 // Print what this binary really is, so results cannot be attributed to the wrong profile.
-void print_build_info() {
+static void print_build_info() {
 #if defined(__clang__)
     std::printf("Compiler: Clang %d.%d", __clang_major__, __clang_minor__);
 #elif defined(_MSC_VER)
@@ -379,6 +360,8 @@ void print_build_info() {
     std::printf(" | AVX-512");
 #elif defined(__AVX2__)
     std::printf(" | AVX2");
+#elif defined(__ARM_NEON) || defined(__aarch64__) || defined(_M_ARM64)
+    std::printf(" | NEON");
 #else
     std::printf(" | baseline SIMD");
 #endif
@@ -391,8 +374,8 @@ void print_build_info() {
 
 // Runs every lane count: 1, 2, 3 ... up to N.
 template <size_t... Is>
-void sweep_lanes(std::index_sequence<Is...>, const uint64_t* a, size_t count,
-                 uint64_t total_loads, uint64_t& sink, std::vector<MlpSample> &samples) {
+static void sweep_lanes(std::index_sequence<Is...>, const uint64_t* a, size_t count,
+                        uint64_t total_loads, uint64_t& sink, std::vector<MlpSample>& samples) {
     (run_lemire<Is + 1>(a, count, total_loads, sink, samples), ...);
 }
 
@@ -409,13 +392,12 @@ int main(int argc, char** argv) {
     constexpr size_t count = 1ULL << 27;
     constexpr uint64_t total_loads = 4'000'000;
 
-    HugeBuffer buf = alloc_huge_array(count, allow_large_pages);
-    if (!buf.data) {
+    uint64_t* a = alloc_huge_array(count, allow_large_pages);
+    if (!a) {
         std::fprintf(stderr, "Allocation failed\n");
         return 1;
     }
 
-    uint64_t* a = buf.data;
     std::printf("Initializing 1 GiB Sattolo cycle...\n");
     init_sattolo_cycle(a, count, 42);  // also serves as warmup
     report_huge_backing();
@@ -473,7 +455,8 @@ int main(int argc, char** argv) {
     print_mlp_summary("Fanout w=4",        w4_samples,     t1);
     print_mlp_summary("Fanout w=16",       w16_samples,    t1);
     print_mlp_summary("Fanout w=16 + pf",  w16_pf_samples, t1);
+
     std::printf("\n(sink=%llu)\n", static_cast<unsigned long long>(sink));
-    free_huge_array(buf);
+    free_huge_array(a);
     return 0;
 }
