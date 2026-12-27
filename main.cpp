@@ -17,6 +17,7 @@
 
 // Standard C++ / C headers
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -31,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 // Architecture / intrinsics
@@ -39,6 +41,12 @@
 #elif defined(__x86_64__) || defined(__i386__)
     #include <cpuid.h>
     #include <immintrin.h>
+#endif
+
+// Turns on the vector-register XORs in measure_fanout. Without this line everything still
+// compiles and gives the same sink, but fan-out runs 10-25% slower on Zen 5.
+#if defined(__x86_64__) || defined(_M_X64)
+    #define MLP_SSE2 1
 #endif
 
 #include "mlp_report.h"
