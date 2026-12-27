@@ -1,32 +1,47 @@
+// Guard before any Windows headers
+#if defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+    #if defined(_MSC_VER)
+        #pragma comment(lib, "advapi32.lib")
+    #endif
+#else
+    #include <sys/mman.h>
+    #include <unistd.h>
+#endif
+
+// Standard C++ / C headers
 #include <algorithm>
-#include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <random>
-#include <utility>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <vector>
+
+// Architecture / intrinsics
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    #include <intrin.h>
+#elif defined(__x86_64__) || defined(__i386__)
+    #include <cpuid.h>
+    #include <immintrin.h>
+#endif
+
 #include "mlp_report.h"
-
-#if defined(__x86_64__) || defined(_M_X64)
-#define MLP_SSE2 1
-#include <emmintrin.h>
-#endif
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
-
-#if defined(__linux__)
-#include <sys/mman.h>
-#elif defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#pragma comment(lib, "advapi32.lib")
-#endif
 
 static inline void prefetch_line(const void* p) {
 #if defined(_MSC_VER) && !defined(__clang__)

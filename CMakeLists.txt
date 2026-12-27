@@ -12,10 +12,6 @@ add_executable(mlp_bench main.cpp
 target_compile_features(mlp_bench PRIVATE cxx_std_20)
 set_target_properties(mlp_bench PROPERTIES CXX_EXTENSIONS OFF)
 
-target_compile_definitions(mlp_bench PRIVATE
-        MLP_DEFAULT_OUT="${CMAKE_SOURCE_DIR}/data/latest_run.js"
-)
-
 if(MSVC)
     set(WARN_FLAGS /W4)
     set(RELEASE_FLAGS /O2)

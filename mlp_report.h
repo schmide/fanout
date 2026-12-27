@@ -1,23 +1,5 @@
 #pragma once
 
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <cstring>
-#include <ctime>
-#include <filesystem>
-#include <fstream>
-#include <string>
-#include <string_view>
-#include <system_error>
-#include <vector>
-
-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
-#include <intrin.h>
-#elif defined(__x86_64__) || defined(__i386__)
-#include <cpuid.h>
-#endif
-
 struct MlpSample {
     size_t lanes;
     double min_ns;
@@ -193,14 +175,12 @@ static inline std::string mlp_build_slug(const MlpRunMeta& meta, std::string_vie
     std::string simd = mlp_sanitize_token(meta.simd, 16);
     if (!simd.empty()) parts.push_back(simd);
 
-    std::string pg = mlp_sanitize_token(meta.page_info, 16);
-    if (pg.find("2m") != std::string::npos || pg.find("huge") != std::string::npos || pg.find("large") != std::string::npos) {
-        parts.push_back("2m");
-    } else if (pg.find("1g") != std::string::npos) {
-        parts.push_back("1g");
-    } else {
-        parts.push_back("4k");
-    }
+    // page_info starts with the size: "2048 KiB (...)", "4 KiB (...)" or "OS default".
+    const int page_kib = std::atoi(meta.page_info.c_str());
+    if (page_kib >= 1024 * 1024) parts.push_back("1g");
+    else if (page_kib >= 1024)   parts.push_back(std::to_string(page_kib / 1024) + "m");
+    else if (page_kib > 0)       parts.push_back(std::to_string(page_kib) + "k");
+    else                         parts.push_back("os");
 
     std::string slug;
     for (size_t i = 0; i < parts.size(); ++i) {
