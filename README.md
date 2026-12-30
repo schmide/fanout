@@ -211,7 +211,7 @@ A quick check with Clang did not show the 28 hiccup, though it topped out around
 
 ### Limits in the Machines
 
-<!-- PASTE YOUR TWO OPENING LINES HERE -->
+here's where the story ends, it's that little souvenir of a terrible year
 
 Is what it becomes if testing stops. I've tested two machines well, and a third (Rembrandt+) has started. I have a few more systems, including a Pi 5, that I'll get to in the new year.
 
