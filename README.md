@@ -211,17 +211,17 @@ A quick check with Clang did not show the 28 hiccup, though it topped out around
 
 ### Limits in the Machines
 
-here's where the story ends, it's that little souvenir of a terrible year
-
-Is what it becomes if testing stops. I've tested two machines well, and a third (Rembrandt+) has started. I have a few more systems, including a Pi 5, that I'll get to in the new year.
+Current status: four machines tested. Two Zen 5, one Zen 3+, and a Raspberry Pi 5. I have a few more systems that I'll get to in the new year.
 
 | | Core | Pages | One lane | Time per load | In flight |
 |---|---|---|---|---|---|
 | Strix Halo | Zen 5 | 2M | 148 ns | 2.63 ns | **56** |
 | | | 4k | 162 ns | 2.84 ns | **57** |
 | 9950X3D | Zen 5 | 4k | 94 ns | 2.51 ns | **38** |
-| 7735HS | Zen 3+ | 2M | 102 ns | 5.06 ns | **20** |
+| 7735HS (laptop) | Zen 3+ | 2M | 102 ns | 5.06 ns | **20** |
 | | | 4k | 117 ns | 5.74 ns | **20** |
+| Pi 5 | Cortex-A76 | 32M | 111 ns | 11.86 ns | **9** |
+| | | 16k | 124 ns | 11.92 ns | **10** |
 
 *GCC, Fanout 8*
 
@@ -230,8 +230,9 @@ We've learned a lot, not only from Lemire's initial tests but from the journey w
 Open questions abound.
 
 1. **Slower memory, same count.** 4k pages add 9% to a trip on the Strix and 15% on the laptop. The count doesn't move on either one, which points to the core.
-2. **Same core, different count.** The Strix and the 9950X3D are both Zen 5, and one stops at 56, the other at 38. So on the 9950X3D, something past the core is likely in the way.
-3. **More isn't always faster.** The 9950X3D has a third fewer in flight and still finishes first.
+2. **Slower memory, same pace.** Smaller pages add 12% to a trip on the Pi, and it finishes loads just as fast by holding one more in flight. The core had room to spare, which points past it.
+3. **Same core, different count.** The Strix and the 9950X3D are both Zen 5, and one stops at 56, the other at 38. So on the 9950X3D, something past the core is likely in the way.
+4. **More isn't always faster.** The 9950X3D has a third fewer in flight and still finishes first.
 
 They may be answers? Future tests can solidify them.
 
