@@ -90,6 +90,19 @@ static bool enable_lock_memory_privilege(DWORD& out_err) {
 }
 #endif
 
+#if defined(__linux__)
+// Size of one large page in bytes, or 0 if this kernel has none. Usually 2 MiB, but 32 MiB on
+// ARM systems with 16 KiB pages, such as a Raspberry Pi 5.
+static size_t linux_large_page_bytes() {
+    size_t bytes = 0;
+    if (std::FILE* f = std::fopen("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", "r")) {
+        if (std::fscanf(f, "%zu", &bytes) != 1) bytes = 0;
+        std::fclose(f);
+    }
+    return bytes;
+}
+#endif
+
 static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages, std::string& page_info) {
     size_t raw_bytes = count * sizeof(uint64_t);
 
@@ -125,19 +138,23 @@ static uint64_t* alloc_huge_array(size_t count, bool allow_large_pages, std::str
     return static_cast<uint64_t*>(ptr);
 
 #elif defined(__linux__)
-    constexpr size_t align = 2ULL * 1024 * 1024;
+    const size_t small_page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const size_t large_page = linux_large_page_bytes();
+    const size_t align = std::max<size_t>(2ULL * 1024 * 1024, large_page);
     size_t alloc_bytes = ((raw_bytes + align - 1) / align) * align;
     void* ptr = nullptr;
     if (posix_memalign(&ptr, align, alloc_bytes) != 0) return nullptr;
 
-    if (allow_large_pages) {
+    if (large_page == 0) {
+        std::printf("This kernel has no large pages.\n");
+    } else if (allow_large_pages) {
         if (madvise(ptr, alloc_bytes, MADV_HUGEPAGE) != 0) std::perror("madvise(MADV_HUGEPAGE)");
-        page_info = "2048 KiB (Linux MADV_HUGEPAGE hint)";
     } else {
         if (madvise(ptr, alloc_bytes, MADV_NOHUGEPAGE) != 0) std::perror("madvise(MADV_NOHUGEPAGE)");
-        page_info = "4 KiB (Linux MADV_NOHUGEPAGE, forced via --4k)";
     }
-    std::printf("Page size: %s\n", page_info.c_str());
+
+    // Large pages are only a request. check_large_pages() corrects this once the array is filled.
+    page_info = std::to_string(small_page / 1024) + " KiB (Linux)";
     return static_cast<uint64_t*>(ptr);
 
 #else
@@ -158,19 +175,27 @@ static void free_huge_array(uint64_t* ptr) {
 #endif
 }
 
-// Report what the kernel actually backed the array with (MADV_HUGEPAGE is only a hint).
-static void report_huge_backing() {
+// Call after the array is filled. Names the run by the pages it got, not the ones it asked for.
+static void check_large_pages(size_t count, std::string& page_info) {
 #if defined(__linux__)
+    unsigned long large_kb = 0;
     if (std::FILE* f = std::fopen("/proc/self/smaps_rollup", "r")) {
         char line[256];
-        unsigned long kb = 0;
         while (std::fgets(line, sizeof line, f)) {
-            if (std::sscanf(line, "AnonHugePages: %lu kB", &kb) == 1) {
-                std::printf("Huge-page backing in use: %lu MiB\n", kb / 1024);
-            }
+            if (std::sscanf(line, "AnonHugePages: %lu kB", &large_kb) == 1) break;
         }
         std::fclose(f);
     }
+
+    const size_t array_kb = count * sizeof(uint64_t) / 1024;
+    if (large_kb >= array_kb / 10 * 9) {
+        page_info = std::to_string(linux_large_page_bytes() / 1024) + " KiB (Linux large pages)";
+    }
+    std::printf("Page size: %s, large pages in use: %lu of %zu MiB\n",
+                page_info.c_str(), large_kb / 1024, array_kb / 1024);
+#else
+    (void)count;
+    (void)page_info;
 #endif
 }
 
@@ -448,7 +473,7 @@ int main(int argc, char** argv) {
 
     std::printf("Initializing 1 GiB Sattolo cycle...\n");
     init_sattolo_cycle(a, count, 42);  // also serves as warmup
-    report_huge_backing();
+    check_large_pages(count, meta.page_info);
     std::printf("Minimum of %d runs per config\n", kReps);
 
     uint64_t sink = 0;
@@ -495,6 +520,19 @@ int main(int argc, char** argv) {
     run_fanout<4, 16, true>(a, count, total_loads, sink, w16_pf_samples);
     run_fanout<6, 16, true>(a, count, total_loads, sink, w16_pf_samples);
     run_fanout<8, 16, true>(a, count, total_loads, sink, w16_pf_samples);
+
+    // Every in-flight number is divided from the 1-lane time, and it has no neighbors to check it.
+    // Measure it again at the far end of the run and keep the faster one.
+    std::printf("\n--- One lane, second look ---\n");
+    std::vector<MlpSample> second_look;
+    run_lemire<1>(a, count, total_loads, sink, second_look);
+
+    const double first_ns  = lemire_samples.front().min_ns;
+    const double second_ns = second_look.front().min_ns;
+    if (second_ns < first_ns) lemire_samples.front() = second_look.front();
+    if (std::max(first_ns, second_ns) > 1.03 * std::min(first_ns, second_ns)) {
+        std::printf("The two differ by more than 3%%. Something else may be using this machine.\n");
+    }
 
     std::printf("\n--- Sample Summary ---\n");
     double t1 = lemire_samples.front().min_ns;
