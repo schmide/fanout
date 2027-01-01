@@ -26,8 +26,6 @@ Or on Linux, `bash run_all.sh` builds and runs GCC and Clang with large and smal
 
 The test uses 1 GiB of memory. Results print to the console and are saved in `web/`, where each run gets its own page to open in a browser. Add `--4k` to turn large pages off.
 
-![Requests in flight against requests offered. The runs settle into four bands: Strix Halo near 55, 9950X3D near 38, 7735HS laptop near 21 and Raspberry Pi 5 near 10.](web/mlp_graph.png)
-
 <details>
 <summary>Where everything goes</summary>
 
@@ -53,6 +51,13 @@ To compare runs, list them in the address: `metrics.html?run=first,second`
 </details>
 
 <!-- CLION and VISUAL STUDIO notes go here -->
+
+![Requests in flight against requests offered. The runs settle into four bands: Strix Halo near 55, 9950X3D near 38, 7735HS laptop near 21 and Raspberry Pi 5 near 10.](web/mlp_graph_light.png)
+
+![Requests in flight against requests offered. The runs settle into four bands: Strix Halo near 55, 9950X3D near 38, 7735HS laptop near 21 and Raspberry Pi 5 near 10.](web/mlp_graph.png)
+
+
+
 
 ## The story continues
 
