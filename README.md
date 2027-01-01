@@ -54,10 +54,7 @@ To compare runs, list them in the address: `metrics.html?run=first,second`
 
 ![Requests in flight against requests offered. The runs settle into four bands: Strix Halo near 55, 9950X3D near 38, 7735HS laptop near 21 and Raspberry Pi 5 near 10.](web/mlp_graph_light.png)
 
-![Requests in flight against requests offered. The runs settle into four bands: Strix Halo near 55, 9950X3D near 38, 7735HS laptop near 21 and Raspberry Pi 5 near 10.](web/mlp_graph.png)
-
-
-
+![The project's own graph page comparing all 15 runs, each one named by machine, compiler and page size.](web/mlp_graph.png)
 
 ## The story continues
 
