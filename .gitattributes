@@ -1,0 +1,5 @@
+# Shell scripts must keep Linux line endings, even when committed from Windows
+*.sh text eol=lf
+
+# Run files are data, so leave them out of the language bar
+web/*.js linguist-generated
