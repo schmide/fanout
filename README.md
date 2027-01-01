@@ -14,6 +14,8 @@ cmake --build build/gcc
 ./build/gcc/mlp_bench
 ```
 
+Or on Linux, `bash run_all.sh` builds and runs GCC and Clang with large and small pages. Four runs, about five minutes.
+
 | System | Presets |
 |---|---|
 | Linux | `gcc`, `clang` |
@@ -24,7 +26,7 @@ cmake --build build/gcc
 
 The test uses 1 GiB of memory. Results print to the console and are saved in `web/`, where each run gets its own page to open in a browser. Add `--4k` to turn large pages off.
 
-<!-- GRAPH: screenshot of Strix Halo against 9950X3D goes here -->
+![Requests in flight against requests offered. The runs settle into four bands: Strix Halo near 55, 9950X3D near 38, 7735HS laptop near 21 and Raspberry Pi 5 near 10.](web/mlp_graph.png)
 
 <details>
 <summary>Where everything goes</summary>
@@ -35,6 +37,7 @@ fanout/
 ├── mlp_report.h        writes the results
 ├── CMakeLists.txt      compiler flags
 ├── CMakePresets.json   one preset per compiler
+├── run_all.sh          builds and runs everything on Linux
 ├── build/<preset>/     the program lands here
 └── web/
     ├── index.html      opens the featured comparison
@@ -117,13 +120,13 @@ Noticing that the data really lives in two separate regimes led to treating it a
 
 Three Point Floor is what was left after I threw out my first idea.
 
-That first idea was to fit a smooth curve through every point, with three dials to tune. It read 56 on data that clearly settled at 54. Given only part of a run, it guessed anywhere from 41 to 71 and never sounded unsure. That last part bothered me most.
+That first idea was to fit a smooth curve through every point, with three dials to tune. It read 56 on data that clearly settled at 54. Given only part of a run, it guessed anywhere from 41 to 71 and never sounded unsure.
 
 *Why model the slope at all? The answer is at the bottom.* So I took the lowest point. *But the lowest point might just be lucky.* Then no point gets trusted alone. Each one is looked at with its two neighbors, and only the middle of the three is kept. A single odd sample, fast or slow, drops out by itself. The lowest of those middles is the floor, and one lane's time divided by the floor is the concurrency.
 
 *And if the run stopped before the floor?* Then it should say so. Unless the sweep went at least one and a half times past the answer, it reports "at least" instead of "about."
 
-To test it, I ruined two of Lemire's 100 samples on purpose. The answer stayed at 53.9. Cut off at 28 lanes, it said "at least 26.7," which was true. It isn't clever, but it knows what it doesn't know.
+To test it, I corrupted two of Lemire's 100 samples. The answer stayed at 53.9. Cut off at 28 lanes, it said "at least 26.7."
 
 #### Two Readings
 
@@ -179,7 +182,7 @@ What it really means is that the compiler is more diligent.
 
 In this case, years of tuning for data in the cache set the optimizer up for failure. Missing on purpose threw it for a loop.
 
-Two different tests and two different ways of reading them landed close together: about 53 to 57 requests in flight on a Strix Halo, and 37 to 38 on a 9950X3D. The algorithms were the easy part. Convincing three compilers to leave them alone was not.
+Two different tests and two different ways of reading them landed close together: about 54 to 57 requests in flight on a Strix Halo, and 38 to 40 on a 9950X3D. The algorithms were the easy part. Convincing three compilers to leave them alone was not.
 
 Until this point the Lemire loop was expanded by a `std::index_sequence`. We investigated the possibility of register spillage. Its genesis, Lemire's Mac runs stopping at 28 on ARM with 31 general registers. The perfect victim. Theories stick around until you disprove them.
 
@@ -215,11 +218,11 @@ Current status: four machines tested. Two Zen 5, one Zen 3+, and a Raspberry Pi 
 
 | | Core | Pages | One lane | Time per load | In flight |
 |---|---|---|---|---|---|
-| Strix Halo | Zen 5 | 2M | 148 ns | 2.63 ns | **56** |
-| | | 4k | 162 ns | 2.84 ns | **57** |
-| 9950X3D | Zen 5 | 4k | 94 ns | 2.51 ns | **38** |
-| 7735HS (laptop) | Zen 3+ | 2M | 102 ns | 5.06 ns | **20** |
-| | | 4k | 117 ns | 5.74 ns | **20** |
+| Strix Halo | Zen 5 | 2M | 148 ns | 2.61 ns | **57** |
+| | | 4k | 162 ns | 2.85 ns | **57** |
+| 9950X3D | Zen 5 | 4k | 92 ns | 2.32 ns | **39** |
+| 7735HS (laptop) | Zen 3+ | 2M | 100 ns | 5.06 ns | **20** |
+| | | 4k | 117 ns | 5.65 ns | **21** |
 | Pi 5 | Cortex-A76 | 32M | 111 ns | 11.86 ns | **9** |
 | | | 16k | 124 ns | 11.92 ns | **10** |
 
@@ -229,13 +232,14 @@ We've learned a lot, not only from Lemire's initial tests but from the journey w
 
 Open questions abound.
 
-1. **Slower memory, same count.** 4k pages add 9% to a trip on the Strix and 15% on the laptop. The count doesn't move on either one, which points to the core.
+1. **Slower memory, same count.** 4k pages add 10% to a trip on the Strix and 18% on the laptop. The count barely moves on either one, which points to the core.
 2. **Slower memory, same pace.** Smaller pages add 12% to a trip on the Pi, and it finishes loads just as fast by holding one more in flight. The core had room to spare, which points past it.
-3. **Same core, different count.** The Strix and the 9950X3D are both Zen 5, and one stops at 56, the other at 38. So on the 9950X3D, something past the core is likely in the way.
-4. **More isn't always faster.** The 9950X3D has a third fewer in flight and still finishes first.
+3. **Same core, different count.** The Strix and the 9950X3D are both Zen 5, and one stops at 57, the other at 39. So on the 9950X3D, something past the core is likely in the way.
+4. **More isn't always faster.** The 9950X3D has nearly a third fewer in flight and still finishes first.
 
 They may be answers? Future tests can solidify them.
 
 I apologize to the Mac world for not working in that ecosystem. That can be your opportunity to round out this endeavor.
 
 Always be testing.
+ 
