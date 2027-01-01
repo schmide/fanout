@@ -137,7 +137,7 @@ Edge cases win races. The Tortoise and the Hare. Dodgeball: A True Underdog Stor
 
 I had written off the 16 wide Fanout as a future Mac issue. Apple's cache lines are 128 bytes, ours are 64, and I was happy to let it tank.
 
-Claude wasn't. On x86, 16 wide spans two cache lines, and half of the loads could not start until the second one arrived, a full trip to memory late. The claim was that asking for that line early would put 16 wide right back with the others. One line of code, and on the Strix it went from 4.76 to 2.64 ns.
+Claude wasn't. On x86, 16 wide spans two cache lines, and half of the loads could not start until the second one arrived, at the cost of a full load from memory. The claim was that asking for that line early would put 16 wide right back with the others. One line of code, and on the Strix it went from 4.76 to 2.64 ns.
 
 Things would level out in the next part, but Fanout 16 with prefetch became the most consistent loop we had. A leader that helped measure the rest of the field.
 
